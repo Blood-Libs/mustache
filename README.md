@@ -1,7 +1,7 @@
 # `mustache` — Pure Blood Mustache v1.4 Template Engine
 
 <!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/mustache@v0.1.0 --name mustache` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/mustache@v0.1.0` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
 <!-- blood-libs:install:end -->
 
 Clean-room, zero-allocation-render **Mustache v1.4** logic-less template engine in pure **Blood `v0.0.26`** with full semantic parity against [`nickel-org/rust-mustache`](https://github.com/nickel-org/rust-mustache) (`mustache 0.9.0`, `MIT/Apache-2.0`) and the official Mustache Specification.
@@ -118,6 +118,27 @@ let tpl: mustache.Template = mustache.compile_str_with_partials(
 - **Sans-I/O partials:** Filesystem loading (`compile_path`) is intentionally excluded so the core stays `caps: []` and freestanding on `wasm32-unknown-unknown`; callers that want disk or network partial loading can implement a `layer` for `service PartialLoader`.
 - **Empty string truthiness:** `Data.Str("")` is treated consistently as falsy in both `{{#s}}` and `{{^s}}` (matching `mustache 0.9.0` for `{{#s}}` while keeping `{{^s}}` its exact logical complement).
 - **Standalone line stripping parity note:** Unlike `mustache 0.9.0` (which skips stripping leading spaces on a standalone tag immediately following another standalone tag on the prior line, such as `  {{> user}}\n` inside `{{#names}}\n`), this engine implements the full Mustache v1.4 standalone specification.
+
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `mustache` 0.9.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`4063479613809256851`), ABBA interleaving, and `5×` liveness gates. Full harness and all 330 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 320-mustache Benchmark Workload (Mustache v1.4 Compile + JSON Context + Full HTML Render)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.295 ms/call | 0.674 ms/call | **Blood 2.29× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 2664 KiB | 3232 KiB | -18% |
+| **Native ELF binary** (stripped release) | 303.1 KiB | 404.9 KiB | -25% |
+| **Release build time** (cold) | 2.3s | 8.9s | 3.9× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 0.411 ms/call | 0.771 ms/call | **Blood 1.88× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 184.6 KiB / **76.8 KiB** | 132.2 KiB / 51.3 KiB | +50% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 127.4 KiB / **63.7 KiB** | 101.0 KiB / 46.4 KiB | +37% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0` (4.38s) | — | 0 failed, 0 refused |
+
+> **Honest note:** **Blood is 2.29× faster natively** (`0.295 ms` vs `0.674 ms`) and **Blood is 1.88× faster in WASM32** (+37% `Oz` gz), with `0 unsafe`, `caps: []`, -25% native ELF, and -18% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
 
 ## Credits & License
 
