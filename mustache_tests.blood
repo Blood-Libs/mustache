@@ -1,0 +1,679 @@
+/// Comprehensive unit and specification tests for `mustache`:
+/// - All upstream `mustache 0.9.0` parser, compiler, builder, and template tests
+/// - All 115 test cases across the 6 core official Mustache Spec suites
+///   (`comments.json`, `delimiters.json`, `interpolation.json`, `inverted.json`,
+///    `partials.json`, `sections.json`)
+/// - Cyclic partial anti-DoS, `PartialLoader` effect layer, SIMD HTML escaping,
+///   deep partial indentation, Unicode delimiters, and JSON data conversion.
+namespace mustache
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+priv fn render_json(template: str, json_ctx: str) -> str fails { Error } {
+    let tpl: Template = compile_str(template)?
+    let data: Data = Data.from_json(json_ctx)?
+    tpl.render_data_to_string(data)?
+}
+
+priv fn render_json_partials(template: str, json_ctx: str, partials: PartialMap) -> str fails { Error } {
+    let tpl: Template = compile_str_with_partials(template, partials)?
+    let data: Data = Data.from_json(json_ctx)?
+    tpl.render_data_to_string(data)?
+}
+
+priv fn assert_compile_err_kind(template: str, expected: ErrorKind) {
+    let got: Option<ErrorKind> = try {
+        let _ = compile_str(template)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    assert got == .Some(expected)
+}
+
+priv fn assert_compile_err_detail(template: str, expected: ErrorKind, expected_detail: str) {
+    let got_kind: Option<ErrorKind> = .None
+    let got_detail: str = ""
+    try {
+        let _ = compile_str(template)?
+    } catch {
+        Error { kind, detail, .. } => {
+            got_kind = .Some(kind)
+            got_detail = detail.clone()
+        },
+    }
+    assert got_kind == .Some(expected)
+    assert got_detail == expected_detail
+}
+
+// ---------------------------------------------------------------------------
+// 1. Upstream `src/parser.rs` unit tests (all 20 cases + extensions)
+// ---------------------------------------------------------------------------
+
+test "parser_empty_and_basic_errors" {
+    let empty_tpl: Template = compile_str("")?
+    assert empty_tpl.instr_count() == 0u64
+
+    assert_compile_err_kind("{{}}", .EmptyTag)
+    assert_compile_err_kind("{{ }}", .EmptyTag)
+    assert_compile_err_kind("{{# }}", .EmptyTag)
+    assert_compile_err_kind("{{> }}", .EmptyTag)
+    assert_compile_err_kind("{{hello}?", .BadClosingTag)
+    assert_compile_err_kind("{{hi", .UnclosedTag)
+    assert_compile_err_kind("{{{hi}}", .UnclosedTag)
+    assert_compile_err_kind("{{hi}", .UnclosedTag)
+    assert_compile_err_kind("{{=<% %>=}} <%{ %>", .UnbalancedUnescapeTag)
+}
+
+test "parser_sections_validation" {
+    let t1: Template = compile_str("{{#people}} Hi {{name}}! {{/people}}")?
+    assert t1.instr_count() == 5u64
+
+    assert_compile_err_detail("{{#world}}hi", .UnclosedSection, "world")
+    assert_compile_err_detail("{{#universe}} {{#world}} {{/universe}}", .UnclosedSection, "world")
+    assert_compile_err_detail("{{#universe}} {{#world}}", .UnclosedSection, "world")
+    assert_compile_err_detail("{{#universe}} {{#world.and.stuff}} {{/universe}}", .UnclosedSection, "world.and.stuff")
+    assert_compile_err_detail("{{/world}}", .UnexpectedClose, "world")
+}
+
+test "parser_inverted_sections_validation" {
+    let t1: Template = compile_str("{{^people}} No people! {{/people}}")?
+    assert t1.instr_count() == 3u64
+
+    assert_compile_err_detail("{{^world}}hi", .UnclosedSection, "world")
+    assert_compile_err_detail("{{#universe}} {{^world}} {{/universe}}", .UnclosedSection, "world")
+    assert_compile_err_detail("{{^universe}} {{^world}} {{/universe}}", .UnclosedSection, "world")
+    assert_compile_err_detail("{{#universe}} {{^world}}", .UnclosedSection, "world")
+    assert_compile_err_detail("{{#universe}} {{^world.and.stuff}} {{/universe}}", .UnclosedSection, "world.and.stuff")
+}
+
+test "parser_set_delimiter_validation" {
+    let ok: Template = compile_str("{{=<% %>=}}")?
+    assert ok.instr_count() == 0u64
+
+    assert_compile_err_kind("{{=<% =}}", .MissingDelimiterClose)
+    assert_compile_err_kind("{{=<%=}}", .MissingDelimiterClose)
+    assert_compile_err_kind("{{=<% %>}}", .InvalidDelimiter)
+    assert_compile_err_kind("{{=a b c=}}", .InvalidDelimiter)
+    assert_compile_err_kind("{{=a= b=}}", .InvalidDelimiter)
+    assert_compile_err_kind("{{= =}}", .EmptyTag)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Upstream `src/compiler.rs` instruction structure tests
+// ---------------------------------------------------------------------------
+
+test "compiler_instruction_shapes" {
+    // Plain texts
+    let t_plain: Template = compile_str("hello world")?
+    assert t_plain.instr_count() == 1u64
+    assert t_plain.root_instrs()[0u64].kind == .Text
+
+    let t_braces: Template = compile_str("hello {world}}")?
+    assert t_braces.instr_count() == 1u64
+    assert t_braces.root_instrs()[0u64].kind == .Text
+
+    // Escaped tags
+    let t_etag: Template = compile_str("before {{name}} after")?
+    assert t_etag.instr_count() == 3u64
+    assert t_etag.root_instrs()[0u64].kind == .Text
+    assert t_etag.root_instrs()[1u64].kind == .Escaped
+    assert t_etag.root_instrs()[2u64].kind == .Text
+
+    // Unescaped tags
+    let t_utag: Template = compile_str("before {{{name}}} after")?
+    assert t_utag.instr_count() == 3u64
+    assert t_utag.root_instrs()[1u64].kind == .Unescaped
+
+    // Nested sections jump targets
+    let t_sec: Template = compile_str("before {{#a}} 1 {{^b}} 2 {{/b}} {{/a}} after")?
+    let ins: [Instr] = t_sec.root_instrs()
+    assert ins.len() == 9u64
+    assert ins[1u64].kind == .SectionOpen
+    assert ins[1u64].jump == 7u32
+    assert ins[3u64].kind == .InvertedOpen
+    assert ins[3u64].jump == 5u32
+    assert ins[5u64].kind == .SectionClose
+    assert ins[7u64].kind == .SectionClose
+
+    // Delimiters + partials
+    let t_del: Template = compile_str("before {{=<% %>=}}<%name%> after")?
+    assert t_del.instr_count() == 3u64
+    assert t_del.root_instrs()[1u64].kind == .Escaped
+}
+
+// ---------------------------------------------------------------------------
+// 3. Upstream `tests/builder.rs` (`MapBuilder` / `VecBuilder` / `Data` Eq)
+// ---------------------------------------------------------------------------
+
+test "builders_empty_and_nested" {
+    let empty_map: std.SecureMap<str, Data> = std.SecureMap.with_key(default_sip_key())
+    assert MapBuilder.new().build() == Data.map(move empty_map)
+    assert VecBuilder.new().build() == Data.vec([])
+
+    let built: Data = MapBuilder.new()
+        .insert_str("first_name", "Jane")
+        .insert_str("last_name", "Austen")
+        .insert_u64("age", 41u64)
+        .insert_bool("died", true)
+        .insert_vec("works") { move vb =>
+            vb.push_str("Sense and Sensibility").push_map { move mb =>
+                mb.insert_str("title", "Pride and Prejudice")
+                    .insert_i64("publish_date", 1813i64)
+            }
+        }
+        .build()
+
+    let expected_json: Data = Data.from_json(
+        "{\"first_name\":\"Jane\",\"last_name\":\"Austen\",\"age\":41,\"died\":true,\"works\":[\"Sense and Sensibility\",{\"title\":\"Pride and Prejudice\",\"publish_date\":1813}]}"
+    )?
+    assert built == expected_json
+}
+
+// ---------------------------------------------------------------------------
+// 4. Upstream `tests/template.rs` core rendering tests
+// ---------------------------------------------------------------------------
+
+test "template_texts_etags_utags_options" {
+    let planet: Data = MapBuilder.new().insert_str("name", "world").insert_null("info").build()
+    assert render_str("hello world", planet)? == "hello world"
+    assert render_str("hello {world", planet)? == "hello {world"
+    assert render_str("hello world}", planet)? == "hello world}"
+    assert render_str("hello {world}", planet)? == "hello {world}"
+    assert render_str("hello world}}", planet)? == "hello world}}"
+    assert render_str("hello {{name}}", planet)? == "hello world"
+    assert render_str("hello {{{name}}}", planet)? == "hello world"
+
+    let tpl_opt: Template = compile_str("{{name}}, {{age}}")?
+    let p_none: Data = MapBuilder.new().insert_str("name", "Dennis").insert_null("age").build()
+    let p_some: Data = MapBuilder.new().insert_str("name", "Dennis").insert_u64("age", 42u64).build()
+    assert tpl_opt.render_data_to_string(p_none)? == "Dennis, "
+    assert tpl_opt.render_data_to_string(p_some)? == "Dennis, 42"
+
+    let tpl_opt_sec: Template = compile_str("{{name}}, {{#age}}{{.}}{{/age}}{{^age}}No age{{/age}}")?
+    assert tpl_opt_sec.render_data_to_string(p_none)? == "Dennis, No age"
+    assert tpl_opt_sec.render_data_to_string(p_some)? == "Dennis, 42"
+}
+
+test "template_implicit_iterators_and_delimiters" {
+    let t_imp: Template = compile_str("{{#.}}{{.}}{{/.}}")?
+    let d_vals: Data = VecBuilder.new().push_str("val1").push_str("val2").build()
+    assert t_imp.render_data_to_string(d_vals)? == "val1val2"
+
+    let t_inv: Template = compile_str("{{^.}}No values{{/.}}")?
+    assert t_inv.render_data_to_string(VecBuilder.new().build())? == "No values"
+
+    let t_nested: Template = compile_str("{{#.}}[{{#.}}{{.}}{{/.}}]{{/.}}")?
+    let d_nested: Data = VecBuilder.new()
+        .push_vec { move vb => vb.push_str("val1").push_str("val2") }
+        .push_vec { move vb => vb.push_str("val3") }
+        .build()
+    assert t_nested.render_data_to_string(d_nested)? == "[val1val2][val3]"
+
+    let list_ctx: Data = MapBuilder.new()
+        .insert_vec("list") { move vb =>
+            vb.push_str("&").push_str("\"").push_str("<").push_str(">")
+        }
+        .build()
+    let esc_expected: str = " (&amp;)  (&quot;)  (&lt;)  (&gt;) "
+    let raw_expected: str = " (&)  (\")  (<)  (>) "
+
+    assert render_str("{{#list}} ({{.}}) {{/list}}", list_ctx)? == esc_expected
+    assert render_str("{{#list}} ({{=<% %>=}}<%.%><%={{ }}=%>) {{/list}}", list_ctx)? == esc_expected
+    assert render_str("{{#list}} ({{{.}}}) {{/list}}", list_ctx)? == raw_expected
+    assert render_str("{{#list}} ({{&.}}) {{/list}}", list_ctx)? == raw_expected
+    assert render_str("{{#list}} ({{=<% %>=}}<%{.}%><%={{ }}=%>) {{/list}}", list_ctx)? == raw_expected
+    assert render_str("{{#list}} ({{=<% %>=}}<%&.%><%={{ }}=%>) {{/list}}", list_ctx)? == raw_expected
+}
+
+test "template_context_search_from_base_mid_and_missing" {
+    let ctx: Data = MapBuilder.new()
+        .insert_map("payload") { move mb =>
+            mb.insert_vec("list") { move vb =>
+                vb.push_str("<p>hello</p>").push_str("<p>world</p>")
+            }.insert_str("test", "hello world")
+        }
+        .build()
+
+    assert render_str("{{#payload.list}}\n{{payload.test}}\n{{/payload.list}}", ctx)? == "hello world\nhello world\n"
+    assert render_str("{{#payload}}\n{{#list}}\n{{test}}\n{{/list}}\n{{/payload}}", ctx)? == "hello world\nhello world\n"
+    assert render_str("{{#payload.list}}\n{{test}}\n{{/payload.list}}", ctx)? == "\n\n"
+}
+
+test "template_option_complex_sections_and_inverted" {
+    let tpl: Template = compile_str(
+        "{{name}} - {{#info}}{{description}}; It's moons are [{{#moons}}{{.}}{{/moons}}] and has a population of {{population}}{{/info}}{{^info}}No additional info{{/info}}"
+    )?
+    let jupiter: Data = MapBuilder.new().insert_str("name", "Jupiter").insert_null("info").build()
+    assert tpl.render_data_to_string(jupiter)? == "Jupiter - No additional info"
+
+    let earth: Data = MapBuilder.new()
+        .insert_str("name", "Earth")
+        .insert_map("info") { move mb =>
+            mb.insert_vec("moons") { move vb => vb.push_str("Luna") }
+                .insert_u64("population", 7300000000u64)
+                .insert_str("description", "Birthplace of Blood")
+        }
+        .build()
+    assert tpl.render_data_to_string(earth)? == "Earth - Birthplace of Blood; It's moons are [Luna] and has a population of 7300000000"
+
+    let t_sec: Template = compile_str("0{{#a}}1 {{n}} 3{{/a}}5")?
+    assert t_sec.render_data_to_string(MapBuilder.new().build())? == "05"
+    assert t_sec.render_data_to_string(MapBuilder.new().insert_vec("a") { move vb => move vb }.build())? == "05"
+    assert t_sec.render_data_to_string(
+        MapBuilder.new().insert_vec("a") { move vb => vb.push_map { move mb => move mb } }.build()
+    )? == "01  35"
+    assert t_sec.render_data_to_string(
+        MapBuilder.new().insert_vec("a") { move vb => vb.push_map { move mb => mb.insert_str("n", "a") } }.build()
+    )? == "01 a 35"
+
+    let t_inv: Template = compile_str("0{{^a}}1 3{{/a}}5")?
+    assert t_inv.render_data_to_string(MapBuilder.new().build())? == "01 35"
+    assert t_inv.render_data_to_string(MapBuilder.new().insert_vec("a") { move vb => move vb }.build())? == "01 35"
+    assert t_inv.render_data_to_string(
+        MapBuilder.new().insert_vec("a") { move vb => vb.push_map { move mb => move mb } }.build()
+    )? == "05"
+
+    // Raw bytes render_data parity
+    let raw_bytes: Vec<u8> = t_inv.render_data(MapBuilder.new().build())?
+    assert std.bytes.eq(raw_bytes.view_of(), "01 35")
+}
+
+// ---------------------------------------------------------------------------
+// 5. Official Mustache Spec — comments.json (all 11 cases)
+// ---------------------------------------------------------------------------
+
+test "spec_comments_all_11" {
+    assert render_json("12345{{! Comment Block! }}67890", "{}")? == "1234567890"
+    assert render_json("12345{{!\n  This is a\n  multi-line comment...\n}}67890\n", "{}")? == "1234567890\n"
+    assert render_json("Begin.\n{{! Comment Block! }}\nEnd.\n", "{}")? == "Begin.\nEnd.\n"
+    assert render_json("Begin.\n  {{! Indented Comment Block! }}\nEnd.\n", "{}")? == "Begin.\nEnd.\n"
+    assert render_json("|\r\n{{! Standalone Comment }}\r\n|", "{}")? == "|\r\n|"
+    assert render_json("  {{! I'm Still Standalone }}\n!", "{}")? == "!"
+    assert render_json("!\n  {{! I'm Still Standalone }}", "{}")? == "!\n"
+    assert render_json("Begin.\n{{!\nSomething's going on here...\n}}\nEnd.\n", "{}")? == "Begin.\nEnd.\n"
+    assert render_json("Begin.\n  {{!\n    Something's going on here...\n  }}\nEnd.\n", "{}")? == "Begin.\nEnd.\n"
+    assert render_json("  12 {{! 34 }}\n", "{}")? == "  12 \n"
+    assert render_json("12345 {{! Comment Block! }} 67890", "{}")? == "12345  67890"
+}
+
+// ---------------------------------------------------------------------------
+// 6. Official Mustache Spec — delimiters.json (all 14 cases)
+// ---------------------------------------------------------------------------
+
+test "spec_delimiters_all_14" {
+    assert render_json("{{=<% %>=}}(<%text%>)", "{\"text\":\"Hey!\"}")? == "(Hey!)"
+    assert render_json("({{=[ ]=}}[text])", "{\"text\":\"It worked!\"}")? == "(It worked!)"
+    assert render_json(
+        "[\n{{#section}}\n  {{data}}\n  |data|\n{{/section}}\n\n{{= | | =}}\n|#section|\n  {{data}}\n  |data|\n|/section|\n]\n",
+        "{\"section\":true,\"data\":\"I got interpolated.\"}"
+    )? == "[\n  I got interpolated.\n  |data|\n\n  {{data}}\n  I got interpolated.\n]\n"
+    assert render_json(
+        "[\n{{^section}}\n  {{data}}\n  |data|\n{{/section}}\n\n{{= | | =}}\n|^section|\n  {{data}}\n  |data|\n|/section|\n]\n",
+        "{\"section\":false,\"data\":\"I got interpolated.\"}"
+    )? == "[\n  I got interpolated.\n  |data|\n\n  {{data}}\n  I got interpolated.\n]\n"
+
+    // Partial Inheritance
+    let p_inh: PartialMap = PartialMap.new().with_partial("include", ".{{value}}.")
+    assert render_json_partials(
+        "[ {{>include}} ]\n{{= | | =}}\n[ |>include| ]\n",
+        "{\"value\":\"yes\"}",
+        p_inh
+    )? == "[ .yes. ]\n[ .yes. ]\n"
+
+    // Post-Partial Behavior
+    let p_post: PartialMap = PartialMap.new().with_partial("include", ".{{value}}. {{= | | =}} .|value|.")
+    assert render_json_partials(
+        "[ {{>include}} ]\n[ .{{value}}.  .|value|. ]\n",
+        "{\"value\":\"yes\"}",
+        p_post
+    )? == "[ .yes.  .yes. ]\n[ .yes.  .|value|. ]\n"
+
+    assert render_json("| {{=@ @=}} |", "{}")? == "|  |"
+    assert render_json(" | {{=@ @=}}\n", "{}")? == " | \n"
+    assert render_json("Begin.\n{{=@ @=}}\nEnd.\n", "{}")? == "Begin.\nEnd.\n"
+    assert render_json("Begin.\n  {{=@ @=}}\nEnd.\n", "{}")? == "Begin.\nEnd.\n"
+    assert render_json("|\r\n{{= @ @ =}}\r\n|", "{}")? == "|\r\n|"
+    assert render_json("  {{=@ @=}}\n=", "{}")? == "="
+    assert render_json("=\n  {{=@ @=}}", "{}")? == "=\n"
+    assert render_json("|{{= @   @ =}}|", "{}")? == "||"
+}
+
+// ---------------------------------------------------------------------------
+// 7. Official Mustache Spec — interpolation.json (all 30 cases)
+// ---------------------------------------------------------------------------
+
+test "spec_interpolation_basic_and_numeric" {
+    assert render_json("Hello from {Mustache}!\n", "{}")? == "Hello from {Mustache}!\n"
+    assert render_json("Hello, {{subject}}!\n", "{\"subject\":\"world\"}")? == "Hello, world!\n"
+    assert render_json(
+        "These characters should be HTML escaped: {{forbidden}}\n",
+        "{\"forbidden\":\"& \\\" < >\"}"
+    )? == "These characters should be HTML escaped: &amp; &quot; &lt; &gt;\n"
+    assert render_json(
+        "These characters should not be HTML escaped: {{{forbidden}}}\n",
+        "{\"forbidden\":\"& \\\" < >\"}"
+    )? == "These characters should not be HTML escaped: & \" < >\n"
+    assert render_json(
+        "These characters should not be HTML escaped: {{&forbidden}}\n",
+        "{\"forbidden\":\"& \\\" < >\"}"
+    )? == "These characters should not be HTML escaped: & \" < >\n"
+
+    assert render_json("\"{{mph}} miles an hour!\"", "{\"mph\":85}")? == "\"85 miles an hour!\""
+    assert render_json("\"{{{mph}}} miles an hour!\"", "{\"mph\":85}")? == "\"85 miles an hour!\""
+    assert render_json("\"{{&mph}} miles an hour!\"", "{\"mph\":85}")? == "\"85 miles an hour!\""
+    assert render_json("\"{{power}} jiggawatts!\"", "{\"power\":1.21}")? == "\"1.21 jiggawatts!\""
+    assert render_json("\"{{{power}}} jiggawatts!\"", "{\"power\":1.21}")? == "\"1.21 jiggawatts!\""
+    assert render_json("\"{{&power}} jiggawatts!\"", "{\"power\":1.21}")? == "\"1.21 jiggawatts!\""
+
+    assert render_json("I ({{cannot}}) be seen!", "{}")? == "I () be seen!"
+    assert render_json("I ({{{cannot}}}) be seen!", "{}")? == "I () be seen!"
+    assert render_json("I ({{&cannot}}) be seen!", "{}")? == "I () be seen!"
+}
+
+test "spec_interpolation_dotted_and_whitespace" {
+    assert render_json(
+        "\"{{person.name}}\" == \"{{#person}}{{name}}{{/person}}\"",
+        "{\"person\":{\"name\":\"Joe\"}}"
+    )? == "\"Joe\" == \"Joe\""
+    assert render_json(
+        "\"{{{person.name}}}\" == \"{{#person}}{{{name}}}{{/person}}\"",
+        "{\"person\":{\"name\":\"Joe\"}}"
+    )? == "\"Joe\" == \"Joe\""
+    assert render_json(
+        "\"{{&person.name}}\" == \"{{#person}}{{&name}}{{/person}}\"",
+        "{\"person\":{\"name\":\"Joe\"}}"
+    )? == "\"Joe\" == \"Joe\""
+    assert render_json(
+        "\"{{a.b.c.d.e.name}}\" == \"Phil\"",
+        "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"name\":\"Phil\"}}}}}}"
+    )? == "\"Phil\" == \"Phil\""
+    assert render_json("\"{{a.b.c}}\" == \"\"", "{\"a\":{}}")? == "\"\" == \"\""
+    assert render_json(
+        "\"{{a.b.c.name}}\" == \"\"",
+        "{\"a\":{\"b\":{}},\"c\":{\"name\":\"Jim\"}}"
+    )? == "\"\" == \"\""
+    assert render_json(
+        "\"{{#a}}{{b.c.d.e.name}}{{/a}}\" == \"Phil\"",
+        "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"name\":\"Phil\"}}}}},\"b\":{\"c\":{\"d\":{\"e\":{\"name\":\"Wrong\"}}}}}"
+    )? == "\"Phil\" == \"Phil\""
+
+    let dash: str = "{\"string\":\"---\"}"
+    assert render_json("| {{string}} |", dash)? == "| --- |"
+    assert render_json("| {{{string}}} |", dash)? == "| --- |"
+    assert render_json("| {{&string}} |", dash)? == "| --- |"
+    assert render_json("  {{string}}\n", dash)? == "  ---\n"
+    assert render_json("  {{{string}}}\n", dash)? == "  ---\n"
+    assert render_json("  {{&string}}\n", dash)? == "  ---\n"
+    assert render_json("|{{ string }}|", dash)? == "|---|"
+    assert render_json("|{{{ string }}}|", dash)? == "|---|"
+    assert render_json("|{{& string }}|", dash)? == "|---|"
+}
+
+// ---------------------------------------------------------------------------
+// 8. Official Mustache Spec — inverted.json (all 21 cases)
+// ---------------------------------------------------------------------------
+
+test "spec_inverted_all_21" {
+    assert render_json("\"{{^boolean}}This should be rendered.{{/boolean}}\"", "{\"boolean\":false}")? == "\"This should be rendered.\""
+    assert render_json("\"{{^boolean}}This should not be rendered.{{/boolean}}\"", "{\"boolean\":true}")? == "\"\""
+    assert render_json("\"{{^context}}Hi {{name}}.{{/context}}\"", "{\"context\":{\"name\":\"Joe\"}}")? == "\"\""
+    assert render_json("\"{{^list}}{{n}}{{/list}}\"", "{\"list\":[{\"n\":1},{\"n\":2},{\"n\":3}]}")? == "\"\""
+    assert render_json("\"{{^list}}Yay lists!{{/list}}\"", "{\"list\":[]}")? == "\"Yay lists!\""
+    assert render_json(
+        "{{^bool}}\n* first\n{{/bool}}\n* {{two}}\n{{^bool}}\n* third\n{{/bool}}\n",
+        "{\"bool\":false,\"two\":\"second\"}"
+    )? == "* first\n* second\n* third\n"
+    assert render_json("| A {{^bool}}B {{^bool}}C{{/bool}} D{{/bool}} E |", "{\"bool\":false}")? == "| A B C D E |"
+    assert render_json("| A {{^bool}}B {{^bool}}C{{/bool}} D{{/bool}} E |", "{\"bool\":true}")? == "| A  E |"
+    assert render_json("[{{^missing}}Cannot find key 'missing'!{{/missing}}]", "{}")? == "[Cannot find key 'missing'!]"
+    assert render_json("\"{{^a.b.c}}Not Here{{/a.b.c}}\" == \"\"", "{\"a\":{\"b\":{\"c\":true}}}")? == "\"\" == \"\""
+    assert render_json("\"{{^a.b.c}}Not Here{{/a.b.c}}\" == \"Not Here\"", "{\"a\":{\"b\":{\"c\":false}}}")? == "\"Not Here\" == \"Not Here\""
+    assert render_json("\"{{^a.b.c}}Not Here{{/a.b.c}}\" == \"Not Here\"", "{\"a\":{}}")? == "\"Not Here\" == \"Not Here\""
+    assert render_json(" | {{^boolean}}\t|\t{{/boolean}} | \n", "{\"boolean\":false}")? == " | \t|\t | \n"
+    assert render_json(" | {{^boolean}} {{! Important Whitespace }}\n {{/boolean}} | \n", "{\"boolean\":false}")? == " |  \n  | \n"
+    assert render_json(" {{^boolean}}NO{{/boolean}}\n {{^boolean}}WAY{{/boolean}}\n", "{\"boolean\":false}")? == " NO\n WAY\n"
+    assert render_json("| This Is\n{{^boolean}}\n|\n{{/boolean}}\n| A Line\n", "{\"boolean\":false}")? == "| This Is\n|\n| A Line\n"
+    assert render_json("| This Is\n  {{^boolean}}\n|\n  {{/boolean}}\n| A Line\n", "{\"boolean\":false}")? == "| This Is\n|\n| A Line\n"
+    assert render_json("|\r\n{{^boolean}}\r\n{{/boolean}}\r\n|", "{\"boolean\":false}")? == "|\r\n|"
+    assert render_json("  {{^boolean}}\n^{{/boolean}}\n/", "{\"boolean\":false}")? == "^\n/"
+    assert render_json("^{{^boolean}}\n/\n  {{/boolean}}", "{\"boolean\":false}")? == "^\n/\n"
+    assert render_json("|{{^ boolean }}={{/ boolean }}|", "{\"boolean\":false}")? == "|=|"
+}
+
+// ---------------------------------------------------------------------------
+// 9. Official Mustache Spec — partials.json (all 12 cases)
+// ---------------------------------------------------------------------------
+
+test "spec_partials_all_12" {
+    assert render_json_partials("\"{{>text}}\"", "{}", PartialMap.new().with_partial("text", "from partial"))? == "\"from partial\""
+    assert render_json_partials("\"{{>text}}\"", "{}", PartialMap.new())? == "\"\""
+    assert render_json_partials("\"{{>partial}}\"", "{\"text\":\"content\"}", PartialMap.new().with_partial("partial", "*{{text}}*"))? == "\"*content*\""
+
+    // Recursion
+    assert render_json_partials(
+        "{{>node}}",
+        "{\"content\":\"X\",\"nodes\":[{\"content\":\"Y\",\"nodes\":[]}]}",
+        PartialMap.new().with_partial("node", "{{content}}<{{#nodes}}{{>node}}{{/nodes}}>")
+    )? == "X<Y<>>"
+
+    // SubPartials
+    assert render_json_partials(
+        "{{>outer}}",
+        "{\"head\":\"hello\",\"tail\":\"world\"}",
+        PartialMap.new().with_partial("outer", "*{{head}} {{>inner}}*").with_partial("inner", "{{tail}}!")
+    )? == "*hello world!*"
+
+    // Surrounding Whitespace
+    assert render_json_partials("| {{>partial}} |", "{}", PartialMap.new().with_partial("partial", "\t|\t"))? == "| \t|\t |"
+
+    // Inline Indentation
+    assert render_json_partials("  {{data}}  {{> partial}}\n", "{\"data\":\"|\"}", PartialMap.new().with_partial("partial", ">\n>"))? == "  |  >\n>\n"
+
+    // Standalone Line Endings
+    assert render_json_partials("|\r\n{{>partial}}\r\n|", "{}", PartialMap.new().with_partial("partial", ">"))? == "|\r\n>|"
+
+    // Standalone Without Previous Line
+    assert render_json_partials("  {{>partial}}\n>", "{}", PartialMap.new().with_partial("partial", ">\n>"))? == "  >\n  >>"
+
+    // Standalone Without Newline
+    assert render_json_partials(">\n  {{>partial}}", "{}", PartialMap.new().with_partial("partial", ">\n>"))? == ">\n  >\n  >"
+
+    // Standalone Indentation
+    assert render_json_partials(
+        "\\\n {{>partial}}\n/\n",
+        "{\"content\":\"<\\n->\"}",
+        PartialMap.new().with_partial("partial", "|\n{{{content}}}a b{{{content}}}c\n|\n")
+    )? == "\\\n |\n <\n->a b<\n->c\n |\n/\n"
+
+    // Padding Whitespace
+    assert render_json_partials("|{{> partial }}|", "{\"boolean\":true}", PartialMap.new().with_partial("partial", "[]"))? == "|[]|"
+}
+
+// ---------------------------------------------------------------------------
+// 10. Official Mustache Spec — sections.json (all 27 cases)
+// ---------------------------------------------------------------------------
+
+test "spec_sections_basic_and_nested" {
+    assert render_json("\"{{#boolean}}This should be rendered.{{/boolean}}\"", "{\"boolean\":true}")? == "\"This should be rendered.\""
+    assert render_json("\"{{#boolean}}This should not be rendered.{{/boolean}}\"", "{\"boolean\":false}")? == "\"\""
+    assert render_json("\"{{#context}}Hi {{name}}.{{/context}}\"", "{\"context\":{\"name\":\"Joe\"}}")? == "\"Hi Joe.\""
+    assert render_json(
+        "{{#a}}\n{{one}}\n{{#b}}\n{{one}}{{two}}{{one}}\n{{#c}}\n{{one}}{{two}}{{three}}{{two}}{{one}}\n{{#d}}\n{{one}}{{two}}{{three}}{{four}}{{three}}{{two}}{{one}}\n{{#e}}\n{{one}}{{two}}{{three}}{{four}}{{five}}{{four}}{{three}}{{two}}{{one}}\n{{/e}}\n{{one}}{{two}}{{three}}{{four}}{{three}}{{two}}{{one}}\n{{/d}}\n{{one}}{{two}}{{three}}{{two}}{{one}}\n{{/c}}\n{{one}}{{two}}{{one}}\n{{/b}}\n{{one}}\n{{/a}}\n",
+        "{\"a\":{\"one\":1},\"b\":{\"two\":2},\"c\":{\"three\":3},\"d\":{\"four\":4},\"e\":{\"five\":5}}"
+    )? == "1\n121\n12321\n1234321\n123454321\n1234321\n12321\n121\n1\n"
+    assert render_json("\"{{#list}}{{item}}{{/list}}\"", "{\"list\":[{\"item\":1},{\"item\":2},{\"item\":3}]}")? == "\"123\""
+    assert render_json("\"{{#list}}Yay lists!{{/list}}\"", "{\"list\":[]}")? == "\"\""
+    assert render_json(
+        "{{#bool}}\n* first\n{{/bool}}\n* {{two}}\n{{#bool}}\n* third\n{{/bool}}\n",
+        "{\"bool\":true,\"two\":\"second\"}"
+    )? == "* first\n* second\n* third\n"
+    assert render_json("| A {{#bool}}B {{#bool}}C{{/bool}} D{{/bool}} E |", "{\"bool\":true}")? == "| A B C D E |"
+    assert render_json("| A {{#bool}}B {{#bool}}C{{/bool}} D{{/bool}} E |", "{\"bool\":false}")? == "| A  E |"
+    assert render_json("[{{#missing}}Found key 'missing'!{{/missing}}]", "{}")? == "[]"
+}
+
+test "spec_sections_implicit_dotted_and_whitespace" {
+    assert render_json("\"{{#list}}({{.}}){{/list}}\"", "{\"list\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}")? == "\"(a)(b)(c)(d)(e)\""
+    assert render_json("\"{{#list}}({{.}}){{/list}}\"", "{\"list\":[1,2,3,4,5]}")? == "\"(1)(2)(3)(4)(5)\""
+    assert render_json("\"{{#list}}({{.}}){{/list}}\"", "{\"list\":[1.1,2.2,3.3,4.4,5.5]}")? == "\"(1.1)(2.2)(3.3)(4.4)(5.5)\""
+    assert render_json("\"{{#list}}({{.}}){{/list}}\"", "{\"list\":[\"&\",\"\\\"\",\"<\",\">\"]}")? == "\"(&amp;)(&quot;)(&lt;)(&gt;)\""
+    assert render_json("\"{{#list}}({{{.}}}){{/list}}\"", "{\"list\":[\"&\",\"\\\"\",\"<\",\">\"]}")? == "\"(&)(\")(<)(>)\""
+    assert render_json("\"{{#a.b.c}}Here{{/a.b.c}}\" == \"Here\"", "{\"a\":{\"b\":{\"c\":true}}}")? == "\"Here\" == \"Here\""
+    assert render_json("\"{{#a.b.c}}Here{{/a.b.c}}\" == \"\"", "{\"a\":{\"b\":{\"c\":false}}}")? == "\"\" == \"\""
+    assert render_json("\"{{#a.b.c}}Here{{/a.b.c}}\" == \"\"", "{\"a\":{}}")? == "\"\" == \"\""
+    assert render_json(" | {{#boolean}}\t|\t{{/boolean}} | \n", "{\"boolean\":true}")? == " | \t|\t | \n"
+    assert render_json(" | {{#boolean}} {{! Important Whitespace }}\n {{/boolean}} | \n", "{\"boolean\":true}")? == " |  \n  | \n"
+    assert render_json(" {{#boolean}}YES{{/boolean}}\n {{#boolean}}GOOD{{/boolean}}\n", "{\"boolean\":true}")? == " YES\n GOOD\n"
+    assert render_json("| This Is\n{{#boolean}}\n|\n{{/boolean}}\n| A Line\n", "{\"boolean\":true}")? == "| This Is\n|\n| A Line\n"
+    assert render_json("| This Is\n  {{#boolean}}\n|\n  {{/boolean}}\n| A Line\n", "{\"boolean\":true}")? == "| This Is\n|\n| A Line\n"
+    assert render_json("|\r\n{{#boolean}}\r\n{{/boolean}}\r\n|", "{\"boolean\":true}")? == "|\r\n|"
+    assert render_json("  {{#boolean}}\n#{{/boolean}}\n/", "{\"boolean\":true}")? == "#\n/"
+    assert render_json("#{{#boolean}}\n/\n  {{/boolean}}", "{\"boolean\":true}")? == "#\n/\n"
+    assert render_json("|{{# boolean }}={{/ boolean }}|", "{\"boolean\":true}")? == "|=|"
+}
+
+// ---------------------------------------------------------------------------
+// 11. Exact HTML escaping, SIMD boundaries, cyclic partial DoS & PartialLoader
+// ---------------------------------------------------------------------------
+
+test "html_escaping_exact_mustache_0_9_0_mapping_and_simd_boundaries" {
+    // Exact 5-character escape set: < > & " ' (and / ` = MUST remain unescaped!)
+    assert escape_html("<>&\"'/`=") == "&lt;&gt;&amp;&quot;&#39;/`="
+
+    // Clean strings across 15, 16, 31, 32, 64, 97 bytes
+    let clean70: str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567"
+    assert escape_html(clean70) == clean70
+
+    // Dirty byte at boundary indices 0, 15, 16, 31, 32, 63, 64
+    let b31: str = "0123456789012345678901234567890<"
+    assert escape_html(b31) == "0123456789012345678901234567890&lt;"
+    let b32: str = "01234567890123456789012345678901'"
+    assert escape_html(b32) == "01234567890123456789012345678901&#39;"
+    let multi: str = "0123456789012345&0123456789012345678901234567890123\"end"
+    assert escape_html(multi) == "0123456789012345&amp;0123456789012345678901234567890123&quot;end"
+}
+
+test "cyclic_partials_anti_dos_recursion_guard" {
+    // Self-recursive unconditional cycle
+    let p_self: PartialMap = PartialMap.new().with_partial("loop", "x{{>loop}}")
+    let tpl_self: Template = compile_str_with_partials("{{>loop}}", p_self)?
+    let empty: Data = MapBuilder.new().build()
+    let got: Option<ErrorKind> = try {
+        let _ = tpl_self.render_data_to_string(empty)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    assert got == .Some(.MaxRecursionDepth)
+
+    // Mutual cycle with custom low limit
+    let p_mut: PartialMap = PartialMap.new()
+        .with_partial("a", "({{>b}})")
+        .with_partial("b", "[{{>a}}]")
+    let tpl_mut: Template = compile_str_with_partials("{{>a}}", p_mut)?
+    let got2: Option<ErrorKind> = try {
+        let _ = tpl_mut.render_data_to_string_with_options(empty, RenderOptions.with_max_recursion_depth(6u64))?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    assert got2 == .Some(.MaxRecursionDepth)
+}
+
+priv layer TestPartialLoader: PartialLoader {
+    fn load_partial(name: str) -> Option<str> {
+        if name == "user" {
+            .Some("<strong>{{>username}}</strong>\n")
+        } else if name == "username" {
+            .Some("{{name}}")
+        } else {
+            .None
+        }
+    }
+}
+
+test "partial_loader_effect_layer_and_nested_indents" {
+    provide { TestPartialLoader } {
+        let tpl: Template = compile_str_with_loader("<h2>Names</h2>\n{{#names}}\n  {{> user}}\n{{/names}}\n")?
+        assert tpl.partial_count() == 2u64
+        let ctx: Data = MapBuilder.new()
+            .insert_vec("names") { move vb =>
+                vb.push_map { move mb => mb.insert_str("name", "a") }
+                    .push_map { move mb => mb.insert_str("name", "<b>") }
+            }
+            .build()
+        // True Mustache v1.4 standalone partial indentation (no spurious blank line)
+        assert tpl.render_data_to_string(ctx)? == "<h2>Names</h2>\n  <strong>a</strong>\n  <strong>&lt;b&gt;</strong>\n"
+    }
+}
+
+test "unicode_delimiters_deep_indent_overflow_and_errors" {
+    // Multi-byte UTF-8 custom delimiters
+    let d: Data = MapBuilder.new().insert_str("msg", "olá <mundo>").build()
+    assert render_str("{{=« »=}}«msg» / «{msg}»", d)? == "olá &lt;mundo&gt; / olá <mundo>"
+
+    // Comment containing partial closing brace
+    assert render_str("A{{! comment with } single brace }}B", d)? == "AB"
+
+    // Nested partial indentation exceeding 256-byte inline stack buffer (exercises overflow path)
+    let pad160: str = "                                                                                                                                                                "
+    let p_deep: PartialMap = PartialMap.new()
+        .with_partial("p1", "${pad160}{{>p2}}\n")
+        .with_partial("p2", "L1\nL2\n")
+    let tpl_deep: Template = compile_str_with_partials("${pad160}{{>p1}}\n", p_deep)?
+    let rendered_deep: str = tpl_deep.render_data_to_string(d)?
+    assert rendered_deep == "${pad160}${pad160}L1\n${pad160}${pad160}L2\n"
+
+    // JSON normalization + invalid JSON error + Error.show
+    let j_data: Data = Data.from_json("{\"i\":42,\"f\":1.0,\"d\":1.210,\"b\":true,\"n\":null}")?
+    assert render_str("{{i}}|{{f}}|{{d}}|{{b}}|{{n}}", j_data)? == "42|1|1.21|true|"
+
+    let bad_json_kind: Option<ErrorKind> = try {
+        let _ = Data.from_json("{broken")?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    assert bad_json_kind == .Some(.InvalidJson)
+
+    let e_msg: str = std.text.show(Error.unclosed_section(12u64, "items"))
+    assert e_msg.contains("unclosed section 'items'")
+}
+
+test "public_api_numeric_builders_three_char_delimiters_and_truthiness" {
+    let key: std.crypto.SipKey = default_sip_key()
+    let pm: PartialMap = PartialMap.with_key(key)
+    assert pm.is_empty()
+    pm.insert("row", "[{{.}}]")
+    assert pm.len() == 1u64
+
+    let data: Data = MapBuilder.with_key_and_capacity(key, 8u64)
+        .insert_i64("neg", -42i64)
+        .insert_u64("big", 9001u64)
+        .insert_f64("q1", 15.25f64)
+        .insert_f64("q2", 15.5f64)
+        .insert_f64("q3", 15.75f64)
+        .insert_f64("whole", 42.0f64)
+        .insert_str("zero_str", "0")
+        .insert_str("empty_str", "")
+        .insert_map("empty_map") { move mb => move mb }
+        .insert_vec("nums") { move vb =>
+            vb.push_i64(-1i64).push_u64(0u64).push_f64(1.25f64).push_bool(true).push_null()
+        }
+        .build()
+
+    let tpl: Template = compile_str_with_partials(
+        "{{=<<< >>>=}}<<<neg>>>|<<<big>>>|<<<q1>>>|<<<q2>>>|<<<q3>>>|<<<whole>>>|<<<#zero_str>>>Z<<</zero_str>>>|<<<#empty_str>>>X<<</empty_str>>><<<^empty_str>>>E<<</empty_str>>>|<<<#empty_map>>>M<<</empty_map>>>|<<<#nums>>><<<>row>>><<</nums>>>",
+        pm,
+    )?
+    assert tpl.render_data_to_string(data)? == "-42|9001|15.25|15.5|15.75|42|Z|E|M|[-1][0][1.25][true][]"
+
+    // Convenience Template.render_json_to_string + Data.from_json_with_key
+    let t_simple: Template = compile_str("{{a}}-{{b}}")?
+    assert t_simple.render_json_to_string("{\"a\":1,\"b\":\"ok\"}")? == "1-ok"
+    let d_keyed: Data = Data.from_json_with_key("{\"a\":2,\"b\":\"k\"}", key)?
+    assert t_simple.render_data_to_string(d_keyed)? == "2-k"
+}

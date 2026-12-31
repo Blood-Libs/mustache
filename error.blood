@@ -1,0 +1,106 @@
+/// Error types for Mustache template compilation, JSON conversion, and rendering.
+namespace mustache
+
+/// Structured category for a [[Error]] raised by `mustache`.
+@derive(Copy, Eq)
+pub enum ErrorKind {
+    /// Encountered an empty or whitespace-only tag (e.g. `{{}}`, `{{ }}`, `{{# }}`).
+    EmptyTag,
+    /// Reached end of template while inside an unclosed tag (e.g. `{{name`).
+    UnclosedTag,
+    /// Encountered an unexpected byte while matching a multi-byte closing delimiter (e.g. `{{hello}?`).
+    BadClosingTag,
+    /// A section (`{{#x}}` or `{{^x}}`) was never closed or closed with a mismatched name.
+    UnclosedSection,
+    /// Encountered a closing section tag (`{{/x}}`) with no matching open section.
+    UnexpectedClose,
+    /// Unescaped curly-brace tag (`{{{...` or `<%{...`) lacked its balancing `}`.
+    UnbalancedUnescapeTag,
+    /// Set-delimiter tag (`{{= ... =}}`) missed the closing delimiter token.
+    MissingDelimiterClose,
+    /// Set-delimiter tag (`{{= ... =}}`) had malformed syntax (e.g. missing trailing `=`, `=` inside delimiter, or extra tokens).
+    InvalidDelimiter,
+    /// Partial or section nesting exceeded the configured recursion limit (anti-DoS guard).
+    MaxRecursionDepth,
+    /// Output or input bytes were not valid UTF-8.
+    InvalidUtf8,
+    /// JSON context text failed RFC 8259 parsing.
+    InvalidJson,
+}
+
+/// Error returned when compiling a Mustache template, decoding JSON context, or rendering.
+@derive(Eq)
+pub struct Error {
+    pub kind: ErrorKind,
+    pub offset: u64,
+    pub detail: str,
+}
+
+pub fn Error.empty_tag(offset: u64) -> Error {
+    Error { kind: .EmptyTag, offset, detail: "found an empty tag" }
+}
+
+pub fn Error.unclosed_tag(offset: u64) -> Error {
+    Error { kind: .UnclosedTag, offset, detail: "found an unclosed tag" }
+}
+
+pub fn Error.bad_closing_tag(offset: u64, actual: u8, expected: u8) -> Error {
+    let detail: str = "unexpected byte ${actual} in closing tag, expected ${expected}"
+    Error { kind: .BadClosingTag, offset, detail: move detail }
+}
+
+pub fn Error.unclosed_section(offset: u64, name: str) -> Error {
+    Error { kind: .UnclosedSection, offset, detail: name.clone() }
+}
+
+pub fn Error.unexpected_close(offset: u64, name: str) -> Error {
+    Error { kind: .UnexpectedClose, offset, detail: name.clone() }
+}
+
+pub fn Error.unbalanced_unescape(offset: u64) -> Error {
+    Error { kind: .UnbalancedUnescapeTag, offset, detail: "found an unbalanced unescape tag" }
+}
+
+pub fn Error.missing_delimiter_close(offset: u64) -> Error {
+    Error { kind: .MissingDelimiterClose, offset, detail: "missing closing delimiter in set-delimiter tag" }
+}
+
+pub fn Error.invalid_delimiter(offset: u64) -> Error {
+    Error { kind: .InvalidDelimiter, offset, detail: "invalid set-delimiter tag syntax" }
+}
+
+pub fn Error.max_recursion_depth(limit: u64) -> Error {
+    let detail: str = "exceeded max recursion depth (${limit})"
+    Error { kind: .MaxRecursionDepth, offset: 0u64, detail: move detail }
+}
+
+pub fn Error.invalid_utf8(offset: u64) -> Error {
+    Error { kind: .InvalidUtf8, offset, detail: "invalid UTF-8" }
+}
+
+pub fn Error.invalid_json(offset: u64, detail: str) -> Error {
+    Error { kind: .InvalidJson, offset, detail: detail.clone() }
+}
+
+/// Short human-readable summary of this error.
+pub fn Error.message(e: Error) -> str {
+    match e.kind {
+        .EmptyTag => "mustache error at byte ${e.offset}: found an empty tag",
+        .UnclosedTag => "mustache error at byte ${e.offset}: found an unclosed tag",
+        .BadClosingTag => "mustache error at byte ${e.offset}: ${e.detail}",
+        .UnclosedSection => "mustache error at byte ${e.offset}: unclosed section '${e.detail}'",
+        .UnexpectedClose => "mustache error at byte ${e.offset}: unexpected closing tag '${e.detail}'",
+        .UnbalancedUnescapeTag => "mustache error at byte ${e.offset}: unbalanced unescape tag",
+        .MissingDelimiterClose => "mustache error at byte ${e.offset}: missing new closing delimiter",
+        .InvalidDelimiter => "mustache error at byte ${e.offset}: invalid set-delimiter syntax",
+        .MaxRecursionDepth => "mustache error: ${e.detail}",
+        .InvalidUtf8 => "mustache error at byte ${e.offset}: invalid UTF-8",
+        .InvalidJson => "mustache error at byte ${e.offset}: invalid JSON (${e.detail})",
+    }
+}
+
+impl std.Show for Error {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message())
+    }
+}

@@ -1,0 +1,125 @@
+# `mustache` — Pure Blood Mustache v1.4 Template Engine
+
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/mustache@v0.1.0 --name mustache` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
+Clean-room, zero-allocation-render **Mustache v1.4** logic-less template engine in pure **Blood `v0.0.26`** with full semantic parity against [`nickel-org/rust-mustache`](https://github.com/nickel-org/rust-mustache) (`mustache 0.9.0`, `MIT/Apache-2.0`) and the official Mustache Specification.
+
+## Capabilities & Scope
+
+- **Complete Mustache v1.4 Syntax (`compiler.blood`, `bytecode.blood`):**
+  - HTML-escaped interpolation `{{var}}` (`<`, `>`, `&`, `"`, `'` -> `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&#39;` — exact `mustache 0.9.0` character-for-character mapping).
+  - Unescaped interpolation via both triple mustache `{{{var}}}` (including alternate-delimiter `<%{var}%>`) and ampersand `{{& var}}`.
+  - Sections `{{#sec}}...{{/sec}}` (truthy flags, context-pushing maps/strings, list iteration) and inverted sections `{{^inv}}...{{/inv}}`.
+  - Comments `{{! ... }}` (single-line and multi-line) and set-delimiter tags `{{=<% %>=}}` (including single-byte, multi-byte, and Unicode delimiters).
+  - Dotted names `a.b.c` (walking the context stack upwards for the first segment `a`, then strictly downwards for `.b.c` with no outer-scope fallback on broken chains) and implicit iterator `.`.
+  - Exact Mustache standalone line stripping (`#`, `^`, `/`, `!`, `=`, `>`) across LF and CRLF line endings, start/end of input, and consecutive indented standalone lines.
+  - Sans-I/O partials `{{> partial}}` via in-memory `PartialMap` or algebraic effect `service PartialLoader`, with exact standalone leading-whitespace indentation propagated to every non-empty line, independent default `{{ }}` delimiters inside partials, recursive partial support, and an anti-DoS `MaxRecursionDepth` guard (`default: 64`).
+- **Flat Bytecode Arena & Zero-Allocation Render (`render.blood`, `escape.blood`):**
+  - Compiles templates in a single pass into contiguous 16-byte `Instr` bytecode with byte-span slices indexing directly into the template source (no per-token `String`, `Vec<String>`, or recursive AST heap allocations).
+  - SIMD-accelerated HTML escaping (`std.simd.u8x32` / `u8x16`) scanning 32 bytes per step and bulk-copying clean runs straight into `std.bytes.Bytes`.
+  - Stack-allocated index-path `ScopeStack` with direct borrowed `top: Data` fast path — proven `@budget(max_heap_allocs: 0)` for `Template.render_data_into` on pre-allocated reusable `Bytes` buffers (including nested sections, dotted names, HTML escaping, custom delimiters, and indented recursive partials).
+- **HashDoS-Safe Data Model & Builders (`data.blood`):**
+  - `Data` (`Null`, `Bool`, `Str`, `Vec`, `Map(std.SecureMap<str, Data>)`) with structural `std.Eq`, ergonomic `from_i64` / `from_u64` / `from_f64` / `from_json` / `from_json_bytes` / `from_json_value`, and fluent `MapBuilder` / `VecBuilder`.
+- **Verified & Fuzz-Hardened:**
+  - All 115 official Mustache Spec tests (`comments.json`, `delimiters.json`, `interpolation.json`, `inverted.json`, `partials.json`, `sections.json`), all upstream `mustache 0.9.0` parser/compiler/builder/template unit tests, 3 `@budget(max_heap_allocs: 0)` zero-alloc proofs, and `std.Tape` property + zero-trap fuzz suites.
+
+## Installation
+
+Add `mustache` to your `package.blood`:
+
+```blood
+Package {
+    name: "my_app"
+    src: "."
+    deps: [
+        Dep { name: "mustache", git: "https://github.com/Blood-Libs/mustache", tag: "v0.1.0", caps: [] }
+    ]
+    caps: []
+}
+```
+
+## Quick Start
+
+### Compile & Render with `MapBuilder` / `VecBuilder`
+
+```blood
+let tpl: mustache.Template = mustache.compile_str("""
+    <h1>{{title}}</h1>
+    <ul>
+    {{#items}}
+      <li>{{name}} — ${{price}} {{{badge}}}</li>
+    {{/items}}
+    {{^items}}
+      <li>No items</li>
+    {{/items}}
+    </ul>
+    """)?
+
+let data: mustache.Data = mustache.MapBuilder.new()
+    .insert_str("title", "Store & Catalog <2026>")
+    .insert_vec("items") { move vb =>
+        vb.push_map { move mb =>
+            mb.insert_str("name", "Amp 'Pro'")
+                .insert_f64("price", 49.95f64)
+                .insert_str("badge", "<b>HOT</b>")
+        }
+    }
+    .build()
+
+let html: str = tpl.render_data_to_string(data)?
+```
+
+### Zero-Allocation Render into Reusable `std.bytes.Bytes`
+
+```blood
+let tpl: mustache.Template = mustache.compile_str("Hello, {{user.name}}!")?
+let data: mustache.Data = mustache.Data.from_json("{\"user\":{\"name\":\"Alice & Bob\"}}")?
+let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+
+// Zero heap allocations per render (`@budget(max_heap_allocs: 0)`):
+out.clear()
+tpl.render_data_into(data, mut out)?
+let rendered: str = out.to_str()?
+```
+
+### Partials with Indentation (`PartialMap` or `service PartialLoader`)
+
+```blood
+let partials: mustache.PartialMap = mustache.PartialMap.new()
+    .with_partial("item", "- {{name}}\n")
+let tpl: mustache.Template = mustache.compile_str_with_partials(
+    "Items:\n{{#items}}\n  {{> item}}\n{{/items}}",
+    partials,
+)?
+```
+
+## Parity & Coverage vs Upstream `mustache 0.9.0` & Mustache v1.4 Spec
+
+| Capability | Upstream `mustache 0.9.0` | `mustache` `v0.1.0` |
+|---|---|---|
+| `{{var}}` HTML escaping (`<`, `>`, `&`, `"`, `'` -> `&#39;`) | Yes | Yes (SIMD `u8x32`/`u8x16`, bit-identical) |
+| `{{{var}}}` & `{{& var}}` unescaped interpolation | Yes | Yes (incl. alt delimiters `<%{var}%>`) |
+| `{{#sec}}...{{/sec}}` & `{{^inv}}...{{/inv}}` sections | Yes | Yes (flat bytecode jump table) |
+| Dotted names `a.b.c` & implicit iterator `.` | Yes | Yes (strict broken-chain rule) |
+| Comments `{{! ... }}` & set-delimiter `{{=<% %>=}}` | Yes | Yes (1-byte, multi-byte & UTF-8 delims) |
+| Standalone tag whitespace stripping (LF & CRLF) | Partial (skips indented standalone tag right after another standalone tag) | Full Mustache v1.4 spec compliance |
+| Partials `{{> name}}` with standalone indentation | Filesystem only (`std::fs::File`) | Sans-I/O `PartialMap` + `service PartialLoader` (`caps: []`) |
+| Recursive partial anti-DoS guard (`MaxRecursionDepth`) | No (stack overflow on cycles) | Yes (configurable, default `64`) |
+| `Data`, `MapBuilder`, `VecBuilder` + JSON conversion | Yes (`HashMap` + `serde`) | Yes (`std.SecureMap` HashDoS-safe + `Data.from_json`) |
+| Zero-allocation render hot path (`@budget(max_heap_allocs: 0)`) | No (`Vec` alloc per `{{var}}`) | Yes (`Template.render_data_into`) |
+| Optional `~lambdas` (`Data::Fun` boxed `FnMut` closures) | Yes | Not included (pure logic-less core; Blood forbids capturing closures in data structs) |
+| Freestanding `wasm32-unknown-unknown` (`0` host imports) | Yes (`compile_str` only) | Yes (`caps: []`, `0 unsafe`, full partials support) |
+
+## Known Limitations
+
+- **Logic-less core (no `Data::Fun` lambdas):** Because Blood intentionally forbids storing capturing closures in data structures and Mustache lambdas are an optional spec extension (`~lambdas.json`), dynamic callable `Data::Fun` callbacks are omitted in favor of pure logic-less templates.
+- **Sans-I/O partials:** Filesystem loading (`compile_path`) is intentionally excluded so the core stays `caps: []` and freestanding on `wasm32-unknown-unknown`; callers that want disk or network partial loading can implement a `layer` for `service PartialLoader`.
+- **Empty string truthiness:** `Data.Str("")` is treated consistently as falsy in both `{{#s}}` and `{{^s}}` (matching `mustache 0.9.0` for `{{#s}}` while keeping `{{^s}}` its exact logical complement).
+- **Standalone line stripping parity note:** Unlike `mustache 0.9.0` (which skips stripping leading spaces on a standalone tag immediately following another standalone tag on the prior line, such as `  {{> user}}\n` inside `{{#names}}\n`), this engine implements the full Mustache v1.4 standalone specification.
+
+## Credits & License
+
+- Licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+- Upstream attribution and specification notes are documented in [`NOTICE.md`](NOTICE.md).

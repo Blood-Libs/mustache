@@ -1,0 +1,115 @@
+/// Flat compiled bytecode arena for Mustache templates.
+///
+/// Every compiled template (`Program`) keeps a single owned `source: str`, a flat
+/// contiguous instruction array `Vec<Instr>`, and flat path segment byte-span pools
+/// `seg_starts` / `seg_ends` — eliminating per-token `String`, `Vec<String>`, and
+/// AST tree-node heap allocations during compilation and rendering.
+namespace mustache
+
+/// Sentinel `Instr.a` indicating a partial name that was not found at compile time.
+pub const NO_PARTIAL: u32 = 0xffff_ffffu32
+
+/// Default maximum partial/section recursion depth enforced at render time (anti-DoS).
+pub const DEFAULT_MAX_RECURSION_DEPTH: u64 = 64u64
+
+/// Opcode of a compiled Mustache instruction.
+@derive(Copy, Eq)
+@repr(u8)
+pub enum InstrKind {
+    /// Literal bytes `source[a..b]`.
+    Text,
+    /// HTML-escaped interpolation `{{path}}`; path segment range `a..b` (`a == b` => implicit `.`).
+    Escaped,
+    /// Unescaped interpolation `{{{path}}}` or `{{&path}}`; path segment range `a..b`.
+    Unescaped,
+    /// Normal section `{{#path}}`; path segment range `a..b`; matching `SectionClose` at `jump`.
+    SectionOpen,
+    /// Inverted section `{{^path}}`; path segment range `a..b`; matching `SectionClose` at `jump`.
+    InvertedOpen,
+    /// End of section `{{/path}}`; `jump` points back to its opening instruction.
+    SectionClose,
+    /// Partial invocation `{{>name}}`; `a` = partial program index (or [[NO_PARTIAL]]);
+    /// standalone indentation bytes stored in `source[b..jump]`.
+    Partial,
+}
+
+/// Compact 16-byte flat instruction stored contiguously in [[Program.instrs]].
+@derive(Copy, Eq)
+pub struct Instr {
+    pub kind: InstrKind,
+    pub a: u32,
+    pub b: u32,
+    pub jump: u32,
+}
+
+/// Compiled flat bytecode unit for one template or partial.
+pub struct Program {
+    priv source: str,
+    priv instrs: Vec<Instr>,
+    priv seg_starts: Vec<u32>,
+    priv seg_ends: Vec<u32>,
+}
+
+/// Number of compiled bytecode instructions in this program.
+pub fn Program.instr_count(p: Program) -> u64 {
+    p.instrs.len()
+}
+
+/// Borrow the compiled instruction slice (for inspection and tests).
+pub fn Program.instrs_view(p: Program) -> [Instr] {
+    p.instrs.view_of()
+}
+
+/// Borrow the raw template source backing literal and segment spans.
+pub fn Program.source_view(p: Program) -> view str {
+    p.source
+}
+
+/// Render-time options (recursion limit anti-DoS guard).
+@derive(Copy, Eq)
+pub struct RenderOptions {
+    pub max_recursion_depth: u64,
+}
+
+/// Default options (`max_recursion_depth = 64`).
+pub fn RenderOptions.default() -> RenderOptions {
+    RenderOptions { max_recursion_depth: DEFAULT_MAX_RECURSION_DEPTH }
+}
+
+/// Configure a custom maximum partial/section recursion depth.
+pub fn RenderOptions.with_max_recursion_depth(limit: u64) -> RenderOptions {
+    RenderOptions { max_recursion_depth: limit }
+}
+
+/// Compiled Mustache template together with all transitively referenced partials.
+/// Immutable after compilation and reusable across unlimited zero-allocation renders.
+pub struct Template {
+    /// `programs[0]` is always the root template; `programs[1..]` are compiled partials.
+    priv programs: Vec<Program>,
+}
+
+/// Number of bytecode instructions in the root template program.
+pub fn Template.instr_count(tpl: Template) -> u64 {
+    if tpl.programs.is_empty() { 0u64 } else { tpl.programs[0u64].instrs.len() }
+}
+
+/// Number of compiled partials linked into this template.
+pub fn Template.partial_count(tpl: Template) -> u64 {
+    let n: u64 = tpl.programs.len()
+    if n > 0u64 { n - 1u64 } else { 0u64 }
+}
+
+/// Borrow the root program's compiled instructions.
+pub fn Template.root_instrs(tpl: Template) -> [Instr] {
+    tpl.programs[0u64].instrs.view_of()
+}
+
+/// Heuristic initial output byte capacity for string rendering.
+@inline
+priv fn estimated_output_cap(tpl: Template) -> u64 {
+    if tpl.programs.is_empty() {
+        return 64u64
+    }
+    let src_len: u64 = tpl.programs[0u64].source.len()
+    src_len + (src_len >> 1u64) + 64u64
+}

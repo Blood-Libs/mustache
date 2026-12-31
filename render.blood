@@ -1,0 +1,681 @@
+/// Zero-allocation flat-bytecode Mustache renderer.
+///
+/// Uses a stack-allocated index-path context stack (`ScopeStack`) paired with a
+/// direct borrowed `top: Data` fast path so hot-loop variable lookups hit `top`
+/// in a single `SecureMap.get_view_str` probe with zero clones and zero heap
+/// allocations (`@budget(max_heap_allocs: 0)` when rendering into pre-allocated
+/// `std.bytes.Bytes`).
+namespace mustache
+
+priv const MAX_STACK_FRAMES: u64 = 128u64
+priv const MAX_STACK_STEPS: u64 = 512u64
+priv const MAX_DOTTED_DEPTH: u64 = 64u64
+priv const INLINE_INDENT_CAP: u64 = 256u64
+
+/// Fixed-capacity stack-allocated context frame table (zero heap allocations).
+/// Each frame stores a slice of `u64` child indices from `root` to that frame's `Data`.
+priv struct ScopeStack {
+    steps: [u64; 512],
+    frame_starts: [u16; 128],
+    frame_lens: [u16; 128],
+    frame_count: u64,
+    steps_len: u64,
+}
+
+priv fn ScopeStack.new() -> ScopeStack {
+    ScopeStack {
+        steps: [0u64; 512],
+        frame_starts: [0u16; 128],
+        frame_lens: [0u16; 128],
+        frame_count: 1u64,
+        steps_len: 0u64,
+    }
+}
+
+/// Push a new frame cloning `base_frame`'s steps plus `extra[0..extra_len]` and an optional trailing slot.
+@inline
+priv fn scope_push(
+    mut stack: ScopeStack,
+    base_frame: u64,
+    extra: [u64; 64],
+    extra_len: u64,
+    add_vec_slot: bool,
+    max_depth: u64,
+) fails { Error } {
+    let base_start: u64 = stack.frame_starts[base_frame].to_u64()
+    let base_len: u64 = stack.frame_lens[base_frame].to_u64()
+    let vec_extra: u64 = if add_vec_slot { 1u64 } else { 0u64 }
+    let total: u64 = base_len + extra_len + vec_extra
+    if stack.frame_count >= MAX_STACK_FRAMES || stack.steps_len + total > MAX_STACK_STEPS {
+        fail Error.max_recursion_depth(max_depth)
+    }
+    let dst: u64 = stack.steps_len
+    let i: u64 = 0u64
+    while i < base_len {
+        stack.steps[dst + i] = stack.steps[base_start + i]
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < extra_len {
+        stack.steps[dst + base_len + j] = extra[j]
+        j += 1u64
+    }
+    if add_vec_slot {
+        stack.steps[dst + base_len + extra_len] = 0u64
+    }
+    let fidx: u64 = stack.frame_count
+    stack.frame_starts[fidx] = dst.to_u16()
+    stack.frame_lens[fidx] = total.to_u16()
+    stack.frame_count = fidx + 1u64
+    stack.steps_len = dst + total
+}
+
+/// Pop the top context frame in O(1).
+@inline(always)
+priv fn scope_pop(mut stack: ScopeStack) {
+    let top: u64 = stack.frame_count - 1u64
+    stack.frame_count = top
+    stack.steps_len = stack.frame_starts[top].to_u64()
+}
+
+/// Mutable render cursor threaded across one render pass (stack-allocated, zero heap allocs
+/// unless nested partial indentation exceeds 256 bytes).
+priv struct RenderState {
+    indent_buf: [u8; 256],
+    indent_len: u64,
+    indent_overflow: Vec<u8>,
+    line_start: bool,
+    partial_depth: u64,
+    max_recursion_depth: u64,
+}
+
+priv fn RenderState.new(opts: RenderOptions) -> RenderState {
+    RenderState {
+        indent_buf: [0u8; 256],
+        indent_len: 0u64,
+        indent_overflow: [],
+        line_start: true,
+        partial_depth: 0u64,
+        max_recursion_depth: opts.max_recursion_depth,
+    }
+}
+
+/// Follow the index path for `frame` starting at `cur` recursively (zero reallocations/clones).
+priv fn walk_frame_at(cur: Data, stack: ScopeStack, start: u64, i: u64, len: u64) -> Option<view Data> from { cur } {
+    if i >= len {
+        return .Some(cur)
+    }
+    let idx: u64 = stack.steps[start + i]
+    match cur {
+        .Map(m) => {
+            let vs: [Data] = m.values_view()
+            if idx >= vs.len() {
+                return .None
+            }
+            walk_frame_at(vs[idx], stack, start, i + 1u64, len)
+        },
+        .Vec(vs) => {
+            if idx >= vs.len() {
+                return .None
+            }
+            walk_frame_at(vs[idx], stack, start, i + 1u64, len)
+        },
+        _ => .None,
+    }
+}
+
+/// Follow the index path for `frame` starting at `root` in O(depth) with zero hashing.
+@inline
+priv fn walk_frame(root: Data, stack: ScopeStack, frame: u64) -> Option<view Data> from { root } {
+    let start: u64 = stack.frame_starts[frame].to_u64()
+    let len: u64 = stack.frame_lens[frame].to_u64()
+    walk_frame_at(root, stack, start, 0u64, len)
+}
+
+/// Walk dotted path segments `seg_i..seg_end` strictly downward from `cur` without reassigning a view.
+priv fn walk_dotted(cur: Data, prog: Program, seg_i: u64, seg_end: u64) -> Option<view Data> from { cur } {
+    if seg_i >= seg_end {
+        return .Some(cur)
+    }
+    let seg: view str = prog.source[prog.seg_starts[seg_i].to_u64()..prog.seg_ends[seg_i].to_u64()]
+    match cur {
+        .Map(m) => {
+            match m.get_view_str(seg) {
+                .Some(v) => walk_dotted(v, prog, seg_i + 1u64, seg_end),
+                .None => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Walk dotted path segments `seg_i..seg_end` strictly downward, recording entry indices into `extra_steps`.
+priv fn walk_dotted_section(
+    cur: Data,
+    prog: Program,
+    seg_i: u64,
+    seg_end: u64,
+    mut extra_steps: [u64; 64],
+    written: u64,
+    mut out_extra_len: u64,
+) -> Option<view Data> from { cur } {
+    if seg_i >= seg_end {
+        out_extra_len = written
+        return .Some(cur)
+    }
+    let seg: view str = prog.source[prog.seg_starts[seg_i].to_u64()..prog.seg_ends[seg_i].to_u64()]
+    match cur {
+        .Map(m) => {
+            match m.index_of_str_opt(seg) {
+                .Some(ej) => {
+                    extra_steps[written] = ej
+                    let vs: [Data] = m.values_view()
+                    walk_dotted_section(
+                        vs[ej],
+                        prog,
+                        seg_i + 1u64,
+                        seg_end,
+                        mut extra_steps,
+                        written + 1u64,
+                        mut out_extra_len,
+                    )
+                },
+                .None => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Search outer context frames `f` downward (`f-1 ..= 0`) for first segment `seg0`.
+priv fn search_outer_value(
+    root: Data,
+    stack: ScopeStack,
+    f: u64,
+    seg0: view str,
+) -> Option<view Data> from { root } {
+    if f == 0u64 {
+        return .None
+    }
+    let next_f: u64 = f - 1u64
+    match walk_frame(root, stack, next_f) {
+        .Some(frame_val) => {
+            match frame_val {
+                .Map(m) => {
+                    match m.get_view_str(seg0) {
+                        .Some(v) => return .Some(v),
+                        .None => {},
+                    }
+                },
+                _ => {},
+            }
+        },
+        .None => {},
+    }
+    search_outer_value(root, stack, next_f, seg0)
+}
+
+/// Search outer context frames `f` downward (`f-1 ..= 0`) for section first segment `seg0`.
+priv fn search_outer_section(
+    root: Data,
+    stack: ScopeStack,
+    f: u64,
+    seg0: view str,
+    mut extra_steps: [u64; 64],
+    mut out_frame: u64,
+) -> Option<view Data> from { root } {
+    if f == 0u64 {
+        return .None
+    }
+    let next_f: u64 = f - 1u64
+    match walk_frame(root, stack, next_f) {
+        .Some(frame_val) => {
+            match frame_val {
+                .Map(m) => {
+                    match m.index_of_str_opt(seg0) {
+                        .Some(e0) => {
+                            out_frame = next_f
+                            extra_steps[0u64] = e0
+                            let vs: [Data] = m.values_view()
+                            return .Some(vs[e0])
+                        },
+                        .None => {},
+                    }
+                },
+                _ => {},
+            }
+        },
+        .None => {},
+    }
+    search_outer_section(root, stack, next_f, seg0, mut extra_steps, mut out_frame)
+}
+
+/// Resolve a Mustache path `prog.seg[seg_start..seg_end]` to a borrowed `view Data`
+/// without allocating or cloning.
+///
+/// Exact Mustache resolution rule:
+/// - Empty segment range (`seg_start == seg_end`) is implicit iterator `.` -> returns `top`.
+/// - First segment walks context stack from `top` downward to `root` until a `Map`
+///   containing that key is found.
+/// - Remaining segments walk strictly downward from that matched value (no outer fallback!).
+@inline
+priv fn resolve_value(
+    root: Data,
+    stack: ScopeStack,
+    top: Data,
+    prog: Program,
+    seg_start: u64,
+    seg_end: u64,
+) -> Option<view Data> from { root, top } {
+    if seg_start == seg_end {
+        return .Some(top)
+    }
+    let seg0: view str = prog.source[prog.seg_starts[seg_start].to_u64()..prog.seg_ends[seg_start].to_u64()]
+
+    // Fast path: check `top` directly (hits ~99% of loop interpolations in 1 probe!).
+    let first_opt: Option<view Data> = match top {
+        .Map(m) => m.get_view_str(seg0),
+        _ => .None,
+    }
+    let first: view Data = match first_opt {
+        .Some(v) => v,
+        .None => {
+            if stack.frame_count <= 1u64 {
+                return .None
+            }
+            match search_outer_value(root, stack, stack.frame_count - 1u64, seg0) {
+                .Some(v) => v,
+                .None => return .None,
+            }
+        },
+    }
+
+    let next_seg: u64 = seg_start + 1u64
+    if next_seg >= seg_end {
+        return .Some(first)
+    }
+    walk_dotted(first, prog, next_seg, seg_end)
+}
+
+/// Resolve a section path, returning `(found_frame, extra_len, value)` and writing
+/// the `u64` child indices along the dotted path into `extra_steps`.
+priv fn resolve_section(
+    root: Data,
+    stack: ScopeStack,
+    top: Data,
+    prog: Program,
+    seg_start: u64,
+    seg_end: u64,
+    mut extra_steps: [u64; 64],
+    mut out_frame: u64,
+    mut out_extra_len: u64,
+) -> Option<view Data> from { root, top } fails { Error } {
+    if seg_start == seg_end {
+        out_frame = stack.frame_count - 1u64
+        out_extra_len = 0u64
+        return .Some(top)
+    }
+    let seg_count: u64 = seg_end - seg_start
+    if seg_count > MAX_DOTTED_DEPTH {
+        fail Error.max_recursion_depth(MAX_DOTTED_DEPTH)
+    }
+    let seg0: view str = prog.source[prog.seg_starts[seg_start].to_u64()..prog.seg_ends[seg_start].to_u64()]
+
+    out_frame = stack.frame_count - 1u64
+    let first_opt: Option<view Data> = match top {
+        .Map(m) => {
+            match m.index_of_str_opt(seg0) {
+                .Some(e0) => {
+                    extra_steps[0u64] = e0
+                    let vs: [Data] = m.values_view()
+                    .Some(vs[e0])
+                },
+                .None => .None,
+            }
+        },
+        _ => .None,
+    }
+
+    let first: view Data = match first_opt {
+        .Some(v) => v,
+        .None => {
+            if stack.frame_count <= 1u64 {
+                return .None
+            }
+            match search_outer_section(root, stack, stack.frame_count - 1u64, seg0, mut extra_steps, mut out_frame) {
+                .Some(v) => v,
+                .None => return .None,
+            }
+        },
+    }
+
+    walk_dotted_section(first, prog, seg_start + 1u64, seg_end, mut extra_steps, 1u64, mut out_extra_len)
+}
+
+/// Write the active partial indentation if currently at the start of a line.
+@inline
+priv fn write_active_indent(state: RenderState, mut out: std.bytes.Bytes) {
+    if !state.line_start || state.indent_len == 0u64 {
+        return
+    }
+    if state.indent_overflow.is_empty() {
+        out.push_bytes(state.indent_buf[0u64..state.indent_len])
+    } else {
+        out.push_bytes(state.indent_overflow.view_of())
+    }
+}
+
+/// Emit one interpolated [[Data]] value (escaped or raw) into `out`.
+@inline
+priv fn write_interpolated(
+    val: Data,
+    escaped: bool,
+    mut state: RenderState,
+    mut out: std.bytes.Bytes,
+) {
+    match val {
+        .Str(s) => {
+            let bs: [u8] = s
+            let n: u64 = bs.len()
+            if n == 0u64 {
+                return
+            }
+            if state.line_start && state.indent_len > 0u64 {
+                write_active_indent(state, mut out)
+            }
+            if escaped {
+                push_html_escaped_bytes(mut out, bs)
+            } else {
+                out.push_bytes(bs)
+            }
+            state.line_start = bs[n - 1u64] == '\n'
+        },
+        .Bool(b) => {
+            if state.line_start && state.indent_len > 0u64 {
+                write_active_indent(state, mut out)
+            }
+            if b {
+                out.push_str("true")
+            } else {
+                out.push_str("false")
+            }
+            state.line_start = false
+        },
+        .Null | .Vec(_) | .Map(_) => {},
+    }
+}
+
+/// Push partial indentation bytes onto `state`, returning previous indent length.
+@inline
+priv fn push_indent(mut state: RenderState, add: [u8]) -> u64 {
+    let prev: u64 = state.indent_len
+    let add_len: u64 = add.len()
+    if add_len == 0u64 {
+        return prev
+    }
+    if state.indent_overflow.is_empty() && prev + add_len <= INLINE_INDENT_CAP {
+        let i: u64 = 0u64
+        while i < add_len {
+            state.indent_buf[prev + i] = add[i]
+            i += 1u64
+        }
+        state.indent_len = prev + add_len
+        return prev
+    }
+    if state.indent_overflow.is_empty() {
+        state.indent_overflow.reserve(prev + add_len)
+        let i: u64 = 0u64
+        while i < prev {
+            state.indent_overflow.push(state.indent_buf[i])
+            i += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < add_len {
+        state.indent_overflow.push(add[j])
+        j += 1u64
+    }
+    state.indent_len = prev + add_len
+    prev
+}
+
+/// Restore partial indentation back to `prev_len`.
+@inline
+priv fn pop_indent(mut state: RenderState, prev_len: u64) {
+    if state.indent_len == prev_len {
+        return
+    }
+    state.indent_len = prev_len
+    if !state.indent_overflow.is_empty() {
+        state.indent_overflow.truncate(prev_len)
+        if prev_len == 0u64 {
+            state.indent_overflow.clear()
+        }
+    }
+}
+
+/// Execute bytecode range `[ip_start .. ip_end)` of `tpl.programs[prog_idx]`.
+priv fn exec_range(
+    tpl: Template,
+    prog_idx: u64,
+    ip_start: u64,
+    ip_end: u64,
+    root: Data,
+    mut stack: ScopeStack,
+    top: Data,
+    mut state: RenderState,
+    mut out: std.bytes.Bytes,
+) fails { Error } {
+    let prog: view Program = tpl.programs[prog_idx]
+    let src_bytes: [u8] = prog.source
+    let instrs: [Instr] = prog.instrs.view_of()
+    let ip: u64 = ip_start
+    while ip < ip_end {
+        let ins: Instr = instrs[ip]
+        match ins.kind {
+            .Text => {
+                let slice: [u8] = src_bytes[ins.a.to_u64()..ins.b.to_u64()]
+                if state.indent_len == 0u64 {
+                    out.push_bytes(slice)
+                    let slen: u64 = slice.len()
+                    if slen > 0u64 {
+                        state.line_start = slice[slen - 1u64] == '\n'
+                    }
+                } else {
+                    let ind: [u8] = if state.indent_overflow.is_empty() {
+                        state.indent_buf[0u64..state.indent_len]
+                    } else {
+                        state.indent_overflow.view_of()
+                    }
+                    let ls: bool = state.line_start
+                    push_text_indented(mut out, slice, ind, mut ls)
+                    state.line_start = ls
+                }
+                ip += 1u64
+            },
+            .Escaped => {
+                match resolve_value(root, stack, top, prog, ins.a.to_u64(), ins.b.to_u64()) {
+                    .Some(val) => write_interpolated(val, true, mut state, mut out),
+                    .None => {},
+                }
+                ip += 1u64
+            },
+            .Unescaped => {
+                match resolve_value(root, stack, top, prog, ins.a.to_u64(), ins.b.to_u64()) {
+                    .Some(val) => write_interpolated(val, false, mut state, mut out),
+                    .None => {},
+                }
+                ip += 1u64
+            },
+            .SectionOpen => {
+                let close_ip: u64 = ins.jump.to_u64()
+                let extra: [u64; 64] = [0u64; 64]
+                let found_frame: u64 = 0u64
+                let extra_len: u64 = 0u64
+                match resolve_section(
+                    root,
+                    stack,
+                    top,
+                    prog,
+                    ins.a.to_u64(),
+                    ins.b.to_u64(),
+                    mut extra,
+                    mut found_frame,
+                    mut extra_len,
+                )? {
+                    .None => {
+                        ip = close_ip + 1u64
+                    },
+                    .Some(val) => {
+                        match val {
+                            .Null => {
+                                ip = close_ip + 1u64
+                            },
+                            .Bool(b) => {
+                                if b {
+                                    // Truthy bool does not push onto context stack (matches mustache 0.9.0).
+                                    ip += 1u64
+                                } else {
+                                    ip = close_ip + 1u64
+                                }
+                            },
+                            .Str(s) => {
+                                if s.is_empty() {
+                                    ip = close_ip + 1u64
+                                } else {
+                                    scope_push(mut stack, found_frame, extra, extra_len, false, state.max_recursion_depth)?
+                                    exec_range(tpl, prog_idx, ip + 1u64, close_ip, root, mut stack, val, mut state, mut out)?
+                                    scope_pop(mut stack)
+                                    ip = close_ip + 1u64
+                                }
+                            },
+                            .Map(_) => {
+                                scope_push(mut stack, found_frame, extra, extra_len, false, state.max_recursion_depth)?
+                                exec_range(tpl, prog_idx, ip + 1u64, close_ip, root, mut stack, val, mut state, mut out)?
+                                scope_pop(mut stack)
+                                ip = close_ip + 1u64
+                            },
+                            .Vec(vs) => {
+                                let vlen: u64 = vs.len()
+                                if vlen == 0u64 {
+                                    ip = close_ip + 1u64
+                                } else {
+                                    scope_push(mut stack, found_frame, extra, extra_len, true, state.max_recursion_depth)?
+                                    let slot_pos: u64 = stack.steps_len - 1u64
+                                    let vi: u64 = 0u64
+                                    while vi < vlen {
+                                        stack.steps[slot_pos] = vi
+                                        exec_range(tpl, prog_idx, ip + 1u64, close_ip, root, mut stack, vs[vi], mut state, mut out)?
+                                        vi += 1u64
+                                    }
+                                    scope_pop(mut stack)
+                                    ip = close_ip + 1u64
+                                }
+                            },
+                        }
+                    },
+                }
+            },
+            .InvertedOpen => {
+                let close_ip: u64 = ins.jump.to_u64()
+                let truthy: bool = match resolve_value(root, stack, top, prog, ins.a.to_u64(), ins.b.to_u64()) {
+                    .Some(val) => val.is_truthy(),
+                    .None => false,
+                }
+                if truthy {
+                    ip = close_ip + 1u64
+                } else {
+                    ip += 1u64
+                }
+            },
+            .SectionClose => {
+                ip += 1u64
+            },
+            .Partial => {
+                let pid: u32 = ins.a
+                if pid != NO_PARTIAL {
+                    if state.partial_depth >= state.max_recursion_depth {
+                        fail Error.max_recursion_depth(state.max_recursion_depth)
+                    }
+                    let add_indent: [u8] = src_bytes[ins.b.to_u64()..ins.jump.to_u64()]
+                    let prev_indent: u64 = push_indent(mut state, add_indent)
+                    state.partial_depth += 1u64
+                    let p_len: u64 = tpl.programs[pid.to_u64()].instrs.len()
+                    exec_range(tpl, pid.to_u64(), 0u64, p_len, root, mut stack, top, mut state, mut out)?
+                    state.partial_depth -= 1u64
+                    pop_indent(mut state, prev_indent)
+                }
+                ip += 1u64
+            },
+        }
+    }
+}
+
+/// Render this template with `data` appending directly into a reusable `std.bytes.Bytes`
+/// buffer (`@budget(max_heap_allocs: 0)` when `out` is pre-sized and indent <= 256 B).
+pub fn Template.render_data_into(tpl: Template, data: Data, mut out: std.bytes.Bytes) fails { Error } {
+    tpl.render_data_into_with_options(data, RenderOptions.default(), mut out)?
+}
+
+/// Render this template with `data` and custom [[RenderOptions]] into `out`.
+pub fn Template.render_data_into_with_options(
+    tpl: Template,
+    data: Data,
+    opts: RenderOptions,
+    mut out: std.bytes.Bytes,
+) fails { Error } {
+    if tpl.programs.is_empty() {
+        return
+    }
+    let stack: ScopeStack = ScopeStack.new()
+    let state: RenderState = RenderState.new(opts)
+    let n_instrs: u64 = tpl.programs[0u64].instrs.len()
+    exec_range(tpl, 0u64, 0u64, n_instrs, data, mut stack, data, mut state, mut out)?
+}
+
+/// Render this template with `data` into a freshly allocated `Vec<u8>`.
+/// Mirrors `Template::render_data` in `mustache 0.9.0`.
+pub fn Template.render_data(tpl: Template, data: Data) -> Vec<u8> fails { Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(estimated_output_cap(tpl))
+    tpl.render_data_into(data, mut out)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Render this template with `data` into an owned UTF-8 `str`.
+/// Mirrors `Template::render_data_to_string` in `mustache 0.9.0`.
+pub fn Template.render_data_to_string(tpl: Template, data: Data) -> str fails { Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(estimated_output_cap(tpl))
+    tpl.render_data_into(data, mut out)?
+    try {
+        out.into_str()?
+    } catch {
+        std.Malformed { at } => fail Error.invalid_utf8(at),
+    }
+}
+
+/// Render this template with `data` and custom [[RenderOptions]] into a `str`.
+pub fn Template.render_data_to_string_with_options(
+    tpl: Template,
+    data: Data,
+    opts: RenderOptions,
+) -> str fails { Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(estimated_output_cap(tpl))
+    tpl.render_data_into_with_options(data, opts, mut out)?
+    try {
+        out.into_str()?
+    } catch {
+        std.Malformed { at } => fail Error.invalid_utf8(at),
+    }
+}
+
+/// Parse `json_ctx` into [[Data]] and render this template into an owned `str`.
+pub fn Template.render_json_to_string(tpl: Template, json_ctx: str) -> str fails { Error } {
+    let data: Data = Data.from_json(json_ctx)?
+    tpl.render_data_to_string(data)?
+}
+
+/// Convenience one-shot helper: compile `template` and render it with `data` to `str`.
+pub fn render_str(template: str, data: Data) -> str fails { Error } {
+    let tpl: Template = compile_str(template)?
+    tpl.render_data_to_string(data)?
+}

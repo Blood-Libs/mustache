@@ -1,0 +1,465 @@
+/// Mustache data model (`Data`), fluent builders (`MapBuilder`, `VecBuilder`),
+/// in-memory partial registry (`PartialMap`), sans-I/O partial loader service
+/// (`PartialLoader`), and RFC 8259 JSON conversion helpers.
+namespace mustache
+
+/// Deterministic default SipHash-1-3 key used by pure (`caps: []`) `SecureMap` constructors.
+/// Callers with `.Random` capability may supply an OS-seeded `std.crypto.SipKey` via
+/// [[MapBuilder.with_key]] or [[Data.from_json_with_key]].
+pub fn default_sip_key() -> std.crypto.SipKey {
+    let key_bytes: [u8; 16] = [
+        0x6du8, 0x75u8, 0x73u8, 0x74u8, 0x61u8, 0x63u8, 0x68u8, 0x65u8,
+        0x2du8, 0x62u8, 0x6cu8, 0x6fu8, 0x6fu8, 0x64u8, 0x31u8, 0x34u8,
+    ]
+    std.crypto.SipKey.from_bytes(key_bytes)
+}
+
+/// Sans-I/O service for resolving partial templates by name during compilation.
+/// Allows callers to inject custom partial storage while keeping `mustache` `caps: []`.
+pub service PartialLoader {
+    fn load_partial(name: str) -> Option<str>;
+}
+
+/// In-memory collection of named partial templates (`std.SecureMap<str, str>`).
+pub struct PartialMap {
+    priv entries: std.SecureMap<str, str>,
+}
+
+/// Create an empty `PartialMap`.
+pub fn PartialMap.new() -> PartialMap {
+    PartialMap { entries: std.SecureMap.with_key(default_sip_key()) }
+}
+
+/// Create an empty `PartialMap` with a caller-supplied `std.crypto.SipKey`.
+pub fn PartialMap.with_key(key: std.crypto.SipKey) -> PartialMap {
+    PartialMap { entries: std.SecureMap.with_key(key) }
+}
+
+/// Insert or replace a named partial template source string.
+pub fn PartialMap.insert(mut pm: PartialMap, name: str, source: str) {
+    pm.entries.insert(name.clone(), source.clone())
+}
+
+/// Fluent builder-style insertion returning the map.
+pub fn PartialMap.with_partial(move pm: PartialMap, name: str, source: str) -> PartialMap {
+    pm.entries.insert(name.clone(), source.clone())
+    move pm
+}
+
+/// Borrow a partial's source string without cloning, or `.None` if absent.
+pub fn PartialMap.get_view(pm: PartialMap, name: str) -> Option<view str> {
+    pm.entries.get_view_str(name)
+}
+
+/// Number of registered partials.
+pub fn PartialMap.len(pm: PartialMap) -> u64 {
+    pm.entries.len()
+}
+
+/// Whether no partials are registered.
+pub fn PartialMap.is_empty(pm: PartialMap) -> bool {
+    pm.entries.is_empty()
+}
+
+/// Mustache template context value (semantic parity with `mustache::Data` in `mustache 0.9.0`).
+/// Numbers are stored as canonical strings (matching `mustache::to_data` / `Encoder`),
+/// avoiding runtime number-formatting allocations on repeated renders.
+pub enum Data {
+    Null,
+    Bool(bool),
+    Str(str),
+    Vec(Vec<Data>),
+    Map(std.SecureMap<str, Data>),
+}
+
+/// Construct `Data.Null`.
+pub fn Data.null() -> Data {
+    .Null
+}
+
+/// Construct `Data.Bool(v)`.
+pub fn Data.bool(v: bool) -> Data {
+    .Bool(v)
+}
+
+/// Construct `Data.Str` from a borrowed string.
+pub fn Data.str(s: str) -> Data {
+    .Str(s.clone())
+}
+
+/// Construct `Data.Str` owning `s` directly.
+pub fn Data.from_owned_str(move s: str) -> Data {
+    .Str(move s)
+}
+
+/// Construct `Data.Str` formatted from a signed 64-bit integer.
+pub fn Data.from_i64(n: i64) -> Data {
+    let s: str = ""
+    std.text.push_i64(mut s, n)
+    .Str(move s)
+}
+
+/// Construct `Data.Str` formatted from an unsigned 64-bit integer.
+pub fn Data.from_u64(n: u64) -> Data {
+    let s: str = ""
+    std.text.push_u64(mut s, n)
+    .Str(move s)
+}
+
+/// Construct `Data.Str` formatted from an `f64` using shortest compact decimal notation
+/// matching Rust's `f64::to_string()` (e.g. `1.21` -> `"1.21"`, `42.0` -> `"42"`).
+pub fn Data.from_f64(x: f64) -> Data {
+    let s: str = ""
+    std.text.push_f64_shortest_compact(mut s, x)
+    .Str(move s)
+}
+
+/// Construct `Data.Vec`.
+pub fn Data.vec(move items: Vec<Data>) -> Data {
+    .Vec(move items)
+}
+
+/// Construct `Data.Map`.
+pub fn Data.map(move m: std.SecureMap<str, Data>) -> Data {
+    .Map(move m)
+}
+
+/// Mustache truthiness used for sections (`{{#x}}`) and inverted sections (`{{^x}}`).
+/// Falsy: `Null`, `Bool(false)`, empty `Vec`, empty `Str`.
+/// Truthy: `Bool(true)`, non-empty `Vec`, non-empty `Str`, any `Map` (including empty `{}`).
+@inline
+pub fn Data.is_truthy(d: Data) -> bool {
+    match d {
+        .Null => false,
+        .Bool(b) => b,
+        .Str(s) => !s.is_empty(),
+        .Vec(vs) => !vs.is_empty(),
+        .Map(_) => true,
+    }
+}
+
+/// Parse RFC 8259 JSON text into Mustache `Data` using the default deterministic SipKey.
+pub fn Data.from_json(text: str) -> Data fails { Error } {
+    Data.from_json_bytes_with_key(text, default_sip_key())?
+}
+
+/// Parse RFC 8259 JSON text into Mustache `Data` using a caller-supplied `SipKey`.
+pub fn Data.from_json_with_key(text: str, key: std.crypto.SipKey) -> Data fails { Error } {
+    Data.from_json_bytes_with_key(text, key)?
+}
+
+/// Parse RFC 8259 JSON UTF-8 bytes into Mustache `Data`.
+pub fn Data.from_json_bytes(bytes: [u8]) -> Data fails { Error } {
+    Data.from_json_bytes_with_key(bytes, default_sip_key())?
+}
+
+/// Parse RFC 8259 JSON UTF-8 bytes into Mustache `Data` using a caller-supplied `SipKey`.
+pub fn Data.from_json_bytes_with_key(bytes: [u8], key: std.crypto.SipKey) -> Data fails { Error } {
+    let val: std.json.Value = try {
+        std.json.Value.parse_bytes(bytes)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail Error.invalid_json(at, expected),
+    }
+    Data.from_json_value_with_key(move val, key)
+}
+
+/// Convert a `std.json.Value` into Mustache `Data`, moving strings without cloning.
+pub fn Data.from_json_value(move v: std.json.Value) -> Data {
+    Data.from_json_value_with_key(move v, default_sip_key())
+}
+
+/// Convert a `std.json.Value` into Mustache `Data` with an explicit `SipKey`.
+pub fn Data.from_json_value_with_key(move v: std.json.Value, key: std.crypto.SipKey) -> Data {
+    match move v {
+        .Null => .Null,
+        .Bool { value } => .Bool(value),
+        .Number { value } => normalize_json_number(move value.text),
+        .Str { value } => .Str(move value),
+        .List { items } => {
+            let vec_items: Vec<std.json.Value> = Vec { items: move items }
+            let out: Vec<Data> = Vec.with_capacity(vec_items.len())
+            for item in move vec_items {
+                out.push(Data.from_json_value_with_key(move item, key))
+            }
+            .Vec(move out)
+        },
+        .Object { keys, values } => {
+            let kvec: Vec<str> = Vec { items: move keys }
+            let vvec: Vec<std.json.Value> = Vec { items: move values }
+            let n: u64 = std.num.min<u64>(kvec.len(), vvec.len())
+            let m: std.SecureMap<str, Data> = std.SecureMap.with_key_and_capacity(key, n)
+            let i: u64 = 0u64
+            while i < n {
+                let k: str = std.Vec.replace<str>(mut kvec, i, "") ?? ""
+                let rv: std.json.Value = std.Vec.replace<std.json.Value>(mut vvec, i, .Null) ?? .Null
+                m.insert(move k, Data.from_json_value_with_key(move rv, key))
+                i += 1u64
+            }
+            .Map(move m)
+        },
+    }
+}
+
+/// Normalize a JSON number string to match Rust `serde_json` + `mustache::to_data` formatting:
+/// plain integers keep their exact moved string (zero allocs), while fractional/exponent floats
+/// normalize via shortest compact decimal (e.g. `1.0` -> `"1"`, `1.210` -> `"1.21"`).
+@inline
+priv fn normalize_json_number(move text: str) -> Data {
+    let bs: [u8] = text
+    let n: u64 = bs.len()
+    let has_float: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = bs[i]
+        if b == '.' || b == 'e' || b == 'E' {
+            has_float = true
+            break
+        }
+        i += 1u64
+    }
+    if !has_float {
+        return .Str(move text)
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match parsed {
+        .Some(x) => Data.from_f64(x),
+        .None => .Str(move text),
+    }
+}
+
+/// Deep structural equality for [[Data]] (matches `mustache::Data`'s `PartialEq`).
+priv fn data_eq(a: Data, b: Data) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => match b {
+            .Bool(y) => x == y,
+            _ => false,
+        },
+        .Str(x) => match b {
+            .Str(y) => x == y,
+            _ => false,
+        },
+        .Vec(xs) => match b {
+            .Vec(ys) => {
+                let n: u64 = xs.len()
+                if n != ys.len() {
+                    return false
+                }
+                let i: u64 = 0u64
+                while i < n {
+                    if !data_eq(xs[i], ys[i]) {
+                        return false
+                    }
+                    i += 1u64
+                }
+                true
+            },
+            _ => false,
+        },
+        .Map(mx) => match b {
+            .Map(my) => {
+                let n: u64 = mx.len()
+                if n != my.len() {
+                    return false
+                }
+                let ks: [str] = mx.keys_view()
+                let vs: [Data] = mx.values_view()
+                let i: u64 = 0u64
+                while i < n {
+                    match my.get_view_str(ks[i]) {
+                        .Some(vy) => {
+                            if !data_eq(vs[i], vy) {
+                                return false
+                            }
+                        },
+                        .None => return false,
+                    }
+                    i += 1u64
+                }
+                true
+            },
+            _ => false,
+        },
+    }
+}
+
+impl std.Eq for Data {
+    fn eq(a: Self, b: Self) -> bool {
+        data_eq(a, b)
+    }
+}
+
+/// Fluent builder for `Data.Map`, mirroring `mustache::MapBuilder`.
+pub struct MapBuilder {
+    priv key: std.crypto.SipKey,
+    priv data: std.SecureMap<str, Data>,
+}
+
+/// Create an empty `MapBuilder` with the default deterministic SipKey.
+pub fn MapBuilder.new() -> MapBuilder {
+    let key: std.crypto.SipKey = default_sip_key()
+    MapBuilder { key, data: std.SecureMap.with_key(key) }
+}
+
+/// Create an empty `MapBuilder` pre-sized for `cap` entries.
+pub fn MapBuilder.with_capacity(cap: u64) -> MapBuilder {
+    let key: std.crypto.SipKey = default_sip_key()
+    MapBuilder { key, data: std.SecureMap.with_key_and_capacity(key, cap) }
+}
+
+/// Create an empty `MapBuilder` with an explicit `std.crypto.SipKey`.
+pub fn MapBuilder.with_key(key: std.crypto.SipKey) -> MapBuilder {
+    MapBuilder { key, data: std.SecureMap.with_key(key) }
+}
+
+/// Create an empty `MapBuilder` with an explicit `std.crypto.SipKey` and capacity.
+pub fn MapBuilder.with_key_and_capacity(key: std.crypto.SipKey, cap: u64) -> MapBuilder {
+    MapBuilder { key, data: std.SecureMap.with_key_and_capacity(key, cap) }
+}
+
+/// Insert an arbitrary [[Data]] value.
+pub fn MapBuilder.insert_data(move mb: MapBuilder, key: str, move value: Data) -> MapBuilder {
+    mb.data.insert(key.clone(), move value)
+    move mb
+}
+
+/// Insert a string value.
+pub fn MapBuilder.insert_str(move mb: MapBuilder, key: str, value: str) -> MapBuilder {
+    mb.data.insert(key.clone(), .Str(value.clone()))
+    move mb
+}
+
+/// Insert a boolean value.
+pub fn MapBuilder.insert_bool(move mb: MapBuilder, key: str, value: bool) -> MapBuilder {
+    mb.data.insert(key.clone(), .Bool(value))
+    move mb
+}
+
+/// Insert a `Data.Null` value.
+pub fn MapBuilder.insert_null(move mb: MapBuilder, key: str) -> MapBuilder {
+    mb.data.insert(key.clone(), .Null)
+    move mb
+}
+
+/// Insert a signed 64-bit integer value (formatted to string).
+pub fn MapBuilder.insert_i64(move mb: MapBuilder, key: str, value: i64) -> MapBuilder {
+    mb.data.insert(key.clone(), Data.from_i64(value))
+    move mb
+}
+
+/// Insert an unsigned 64-bit integer value (formatted to string).
+pub fn MapBuilder.insert_u64(move mb: MapBuilder, key: str, value: u64) -> MapBuilder {
+    mb.data.insert(key.clone(), Data.from_u64(value))
+    move mb
+}
+
+/// Insert an `f64` value (formatted using shortest compact decimal notation).
+pub fn MapBuilder.insert_f64(move mb: MapBuilder, key: str, value: f64) -> MapBuilder {
+    mb.data.insert(key.clone(), Data.from_f64(value))
+    move mb
+}
+
+/// Insert a nested `Data.Vec` constructed via callback on a [[VecBuilder]].
+pub fn MapBuilder.insert_vec(move mb: MapBuilder, key: str, f: |move VecBuilder| -> VecBuilder) -> MapBuilder {
+    let vb: VecBuilder = f(VecBuilder.with_key(mb.key))
+    mb.data.insert(key.clone(), vb.build())
+    move mb
+}
+
+/// Insert a nested `Data.Map` constructed via callback on a [[MapBuilder]].
+pub fn MapBuilder.insert_map(move mb: MapBuilder, key: str, f: |move MapBuilder| -> MapBuilder) -> MapBuilder {
+    let child: MapBuilder = f(MapBuilder.with_key(mb.key))
+    mb.data.insert(key.clone(), child.build())
+    move mb
+}
+
+/// Finalize into `Data.Map`.
+pub fn MapBuilder.build(move mb: MapBuilder) -> Data {
+    .Map(move mb.data)
+}
+
+/// Fluent builder for `Data.Vec`, mirroring `mustache::VecBuilder`.
+pub struct VecBuilder {
+    priv key: std.crypto.SipKey,
+    priv data: Vec<Data>,
+}
+
+/// Create an empty `VecBuilder`.
+pub fn VecBuilder.new() -> VecBuilder {
+    VecBuilder { key: default_sip_key(), data: [] }
+}
+
+/// Create an empty `VecBuilder` pre-sized for `cap` elements.
+pub fn VecBuilder.with_capacity(cap: u64) -> VecBuilder {
+    VecBuilder { key: default_sip_key(), data: Vec.with_capacity(cap) }
+}
+
+/// Create an empty `VecBuilder` inheriting `key` for nested maps.
+pub fn VecBuilder.with_key(key: std.crypto.SipKey) -> VecBuilder {
+    VecBuilder { key, data: [] }
+}
+
+/// Push an arbitrary [[Data]] value.
+pub fn VecBuilder.push_data(move vb: VecBuilder, move value: Data) -> VecBuilder {
+    vb.data.push(move value)
+    move vb
+}
+
+/// Push a string value.
+pub fn VecBuilder.push_str(move vb: VecBuilder, value: str) -> VecBuilder {
+    vb.data.push(.Str(value.clone()))
+    move vb
+}
+
+/// Push a boolean value.
+pub fn VecBuilder.push_bool(move vb: VecBuilder, value: bool) -> VecBuilder {
+    vb.data.push(.Bool(value))
+    move vb
+}
+
+/// Push a `Data.Null` value.
+pub fn VecBuilder.push_null(move vb: VecBuilder) -> VecBuilder {
+    vb.data.push(.Null)
+    move vb
+}
+
+/// Push a signed 64-bit integer value.
+pub fn VecBuilder.push_i64(move vb: VecBuilder, value: i64) -> VecBuilder {
+    vb.data.push(Data.from_i64(value))
+    move vb
+}
+
+/// Push an unsigned 64-bit integer value.
+pub fn VecBuilder.push_u64(move vb: VecBuilder, value: u64) -> VecBuilder {
+    vb.data.push(Data.from_u64(value))
+    move vb
+}
+
+/// Push an `f64` value.
+pub fn VecBuilder.push_f64(move vb: VecBuilder, value: f64) -> VecBuilder {
+    vb.data.push(Data.from_f64(value))
+    move vb
+}
+
+/// Push a nested `Data.Vec` constructed via callback on a [[VecBuilder]].
+pub fn VecBuilder.push_vec(move vb: VecBuilder, f: |move VecBuilder| -> VecBuilder) -> VecBuilder {
+    let child: VecBuilder = f(VecBuilder.with_key(vb.key))
+    vb.data.push(child.build())
+    move vb
+}
+
+/// Push a nested `Data.Map` constructed via callback on a [[MapBuilder]].
+pub fn VecBuilder.push_map(move vb: VecBuilder, f: |move MapBuilder| -> MapBuilder) -> VecBuilder {
+    let mb: MapBuilder = f(MapBuilder.with_key(vb.key))
+    vb.data.push(mb.build())
+    move vb
+}
+
+/// Finalize into `Data.Vec`.
+pub fn VecBuilder.build(move vb: VecBuilder) -> Data {
+    .Vec(move vb.data)
+}

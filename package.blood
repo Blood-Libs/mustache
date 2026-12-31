@@ -1,0 +1,15 @@
+/// Pure Blood Mustache v1.4 logic-less template engine with semantic parity
+/// against Rust's `mustache 0.9.0` and the official Mustache Specification:
+/// flat compiled bytecode arena, SIMD-accelerated HTML escaping, exact standalone
+/// whitespace stripping and partial indentation propagation, custom delimiters,
+/// dotted name resolution, implicit iterator `.`, `std.SecureMap` HashDoS-safe
+/// data maps, anti-DoS recursion depth guard, and zero-allocation rendering into
+/// reusable `std.bytes.Bytes` buffers (`@budget(max_heap_allocs: 0)`).
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "mustache"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

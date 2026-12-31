@@ -1,0 +1,325 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property
+/// tests, and zero-trap fuzzing suites for `mustache`.
+namespace mustache
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Render & Escape Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_render_rich_template(
+    tpl: Template,
+    data: Data,
+    mut out: std.bytes.Bytes,
+) -> u64 fails { Error } {
+    let total: u64 = 0u64
+    let round: u64 = 0u64
+    while round < 4u64 {
+        out.clear()
+        tpl.render_data_into(data, mut out)?
+        total += out.len()
+        round += 1u64
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_render_with_partials(
+    tpl: Template,
+    data: Data,
+    mut out: std.bytes.Bytes,
+) -> u64 fails { Error } {
+    out.clear()
+    tpl.render_data_into(data, mut out)?
+    let n1: u64 = out.len()
+    out.clear()
+    tpl.render_data_into(data, mut out)?
+    assert out.len() == n1
+    n1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_simd_escape(mut out: std.bytes.Bytes) -> u64 {
+    let clean: str = "SKU-10042 | Boreal Amplifier Gen-4 (production / sa-east-1) [ok]"
+    let dirty: str = "Audio & Hi-Fi <Core> \"Pro\" 'Mech' — 01234567890123456789012345678901 <tag>"
+    out.clear()
+    push_html_escaped_bytes(mut out, clean)
+    let len1: u64 = out.len()
+    push_html_escaped_bytes(mut out, dirty)
+    let len2: u64 = out.len()
+    assert len1 == clean.len()
+    assert len2 > len1 + dirty.len()
+    len2
+}
+
+test "budget_zero_alloc_render_data_into_rich_template" {
+    let tpl_src: str = """
+        <!DOCTYPE html>
+        <html><head><title>{{company.name}} — {{invoice_id}}</title></head>
+        <body>
+        {{! Standalone invoice comment }}
+        <header>{{company.address.city}}, {{company.address.country}}</header>
+        {{#customer}}
+        <p>{{name}} &lt;{{email}}&gt; {{#vip}}[VIP]{{/vip}}{{^vip}}[STD]{{/vip}}</p>
+        {{/customer}}
+        <ul>{{#tags}}<li>{{.}}</li>{{/tags}}</ul>
+        <table>
+        {{#items}}
+        <tr><td>{{sku}}</td><td>{{desc}}</td><td>{{{badge}}}</td><td>{{& raw_note}}</td><td>{{company.currency}} {{price}}</td></tr>
+        {{/items}}
+        </table>
+        {{=<% %>=}}
+        <footer><%summary.footer%> | <%^archived%>ACTIVE<%/archived%></footer>
+        <%={{ }}=%>
+        </body></html>
+        """
+
+    let tpl: Template = compile_str(tpl_src)?
+    let data: Data = MapBuilder.new()
+        .insert_str("invoice_id", "INV-2026-0091")
+        .insert_bool("archived", false)
+        .insert_map("company") { move mb =>
+            mb.insert_str("name", "Nerd & Tech <Cloud> 'BR'")
+                .insert_str("currency", "USD")
+                .insert_map("address") { move ab =>
+                    ab.insert_str("city", "Sao Paulo").insert_str("country", "BR")
+                }
+        }
+        .insert_map("customer") { move mb =>
+            mb.insert_str("name", "Alice \"A\" <Smith>")
+                .insert_str("email", "alice@example.com")
+                .insert_bool("vip", true)
+        }
+        .insert_vec("tags") { move vb =>
+            vb.push_str("alpha & beta").push_str("fast <1ms>").push_str("pure")
+        }
+        .insert_vec("items") { move vb =>
+            vb.push_map { move m1 =>
+                m1.insert_str("sku", "SKU-1")
+                    .insert_str("desc", "Amp <Pro> & 'DAC'")
+                    .insert_str("badge", "<b>HOT</b>")
+                    .insert_str("raw_note", "<i>ready</i>")
+                    .insert_f64("price", 49.95f64)
+            }.push_map { move m2 =>
+                m2.insert_str("sku", "SKU-2")
+                    .insert_str("desc", "Clean plain description without entities 0123456789")
+                    .insert_str("badge", "<span>STD</span>")
+                    .insert_str("raw_note", "<span>ok</span>")
+                    .insert_u64("price", 120u64)
+            }
+        }
+        .insert_map("summary") { move mb =>
+            mb.insert_str("footer", "Verified \"2026\" & ok")
+        }
+        .build()
+
+    // Pre-allocate output buffer once; then prove 4 consecutive renders allocate 0 heap blocks.
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let expected: str = tpl.render_data_to_string(data)?
+    let total_bytes: u64 = proof_zero_alloc_render_rich_template(tpl, data, mut out)?
+    assert total_bytes == expected.len() * 4u64
+    assert std.bytes.eq(out.view_of(), expected)
+}
+
+test "budget_zero_alloc_render_with_indented_and_recursive_partials" {
+    let partials: PartialMap = PartialMap.new()
+        .with_partial("node", "{{label}}\n{{#children}}\n  {{> node}}\n{{/children}}")
+    let tpl: Template = compile_str_with_partials("Tree:\n  {{> node}}", partials)?
+    let data: Data = MapBuilder.new()
+        .insert_str("label", "root <0>")
+        .insert_vec("children") { move vb =>
+            vb.push_map { move m1 =>
+                m1.insert_str("label", "child & 1")
+                    .insert_vec("children") { move cv =>
+                        cv.push_map { move l1 =>
+                            l1.insert_str("label", "leaf 'A'").insert_vec("children") { move e => move e }
+                        }
+                    }
+            }.push_map { move m2 =>
+                m2.insert_str("label", "child \"2\"").insert_vec("children") { move e => move e }
+            }
+        }
+        .build()
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    let n: u64 = proof_zero_alloc_render_with_partials(tpl, data, mut out)?
+    assert n > 0u64
+    let rendered: str = out.to_str()?
+    assert rendered == "Tree:\n  root &lt;0&gt;\n    child &amp; 1\n      leaf &#39;A&#39;\n    child &quot;2&quot;\n"
+}
+
+test "budget_zero_alloc_simd_html_escape" {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    let n: u64 = proof_zero_alloc_simd_escape(mut out)
+    assert n > 100u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property Tests
+// ---------------------------------------------------------------------------
+
+/// Simple scalar byte-by-byte Mustache HTML escape reference oracle.
+priv fn scalar_escape_oracle(bs: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bs.len() + 16u64)
+    let i: u64 = 0u64
+    let n: u64 = bs.len()
+    while i < n {
+        let b: u8 = bs[i]
+        if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.into_str() ?? ""
+}
+
+test "prop_simd_escape_matches_scalar_oracle" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let alphabet: str = "abcXYZ019 _-/<>&\"'`=\n\t"
+    let ab: [u8] = alphabet
+    let alen: u64 = ab.len()
+    let len: u64 = t.pick(160u64)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+    let i: u64 = 0u64
+    while i < len {
+        buf.push_byte(ab[t.pick(alen)])
+        i += 1u64
+    }
+    let input: str = buf.into_str() ?? ""
+    let got: str = escape_html(input)
+    let want: str = scalar_escape_oracle(input)
+    assert got == want
+}
+
+test "prop_plain_literal_and_escaped_vs_unescaped_and_section_complement" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    // Clean ASCII without `{`, `}`, `<`, `>`, `&`, `"`, `'`
+    let clean_alpha: str = "abcde01234 _-/:;()[]!?\n\t"
+    let cb: [u8] = clean_alpha
+    let clen: u64 = cb.len()
+    let n: u64 = t.pick(80u64)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        buf.push_byte(cb[t.pick(clen)])
+        i += 1u64
+    }
+    let text: str = buf.into_str() ?? ""
+
+    // Plain literal round-trip
+    let empty: Data = MapBuilder.new().build()
+    assert render_str(text, empty)? == text
+
+    // Clean string: {{v}} == {{{v}}} == {{&v}}
+    let ctx: Data = MapBuilder.new().insert_str("v", text).build()
+    assert render_str("{{v}}", ctx)? == text
+    assert render_str("{{{v}}}", ctx)? == text
+    assert render_str("{{&v}}", ctx)? == text
+
+    // Section vs Inverted Section strict logical complement
+    let variant: u64 = t.pick(6u64)
+    let val: Data = if variant == 0u64 {
+        Data.null()
+    } else if variant == 1u64 {
+        Data.bool(false)
+    } else if variant == 2u64 {
+        Data.bool(true)
+    } else if variant == 3u64 {
+        Data.str("")
+    } else if variant == 4u64 {
+        Data.str("x")
+    } else {
+        VecBuilder.new().build()
+    }
+    let expected: str = if val.is_truthy() { "T" } else { "F" }
+    let d_comp: Data = MapBuilder.new().insert_data("k", move val).build()
+    assert render_str("{{#k}}T{{/k}}{{^k}}F{{/k}}", d_comp)? == expected
+}
+
+// ---------------------------------------------------------------------------
+// 3. `std.Tape` Zero-Trap Fuzz Suites on Arbitrary Template Bytes
+// ---------------------------------------------------------------------------
+
+test "fuzz_compile_and_render_arbitrary_template_syntax" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let tokens: str = "{}#^/!>=&.<% \t\r\nab0"
+    let tb: [u8] = tokens
+    let tlen: u64 = tb.len()
+    let ctx: Data = MapBuilder.new()
+        .insert_str("a", "A&<1>")
+        .insert_bool("b", true)
+        .insert_vec("0") { move vb => vb.push_str("z") }
+        .build()
+
+    let ok_count: u64 = 0u64
+    let err_count: u64 = 0u64
+    let round: u64 = 0u64
+    while round < 12u64 {
+        let len: u64 = t.pick(72u64)
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        let i: u64 = 0u64
+        while i < len {
+            buf.push_byte(tb[t.pick(tlen)])
+            i += 1u64
+        }
+        let tpl_str: str = buf.into_str() ?? ""
+        // Must never trap: either compiles + renders cleanly or returns structured Error.
+        let ok: bool = try {
+            let tpl: Template = compile_str(tpl_str)?
+            let _ = tpl.render_data_to_string(ctx)?
+            true
+        } catch {
+            Error { .. } => false,
+        }
+        if ok { ok_count += 1u64 } else { err_count += 1u64 }
+        round += 1u64
+    }
+    assert ok_count + err_count == 12u64
+}
+
+test "fuzz_partials_and_cyclic_graphs_never_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let snippets: [str; 8] = [
+        "{{>p0}}",
+        "  {{>p1}}\n",
+        "{{#flag}}{{>p0}}{{/flag}}",
+        "{{^flag}}{{>p2}}{{/flag}}",
+        "{{=<% %>=}}<%a%><%={{ }}=%>",
+        "{{{a}}} {{! c }}",
+        "{{a.b.c}}",
+        "text\n{{>missing}}\n",
+    ]
+    let p0: str = snippets[t.pick(8u64)].clone()
+    let p1: str = snippets[t.pick(8u64)].clone()
+    let p2: str = snippets[t.pick(8u64)].clone()
+    let root_src: str = snippets[t.pick(8u64)].clone()
+
+    let pm: PartialMap = PartialMap.new()
+        .with_partial("p0", p0)
+        .with_partial("p1", p1)
+        .with_partial("p2", p2)
+
+    let ctx: Data = MapBuilder.new()
+        .insert_bool("flag", t.pick(2u64) == 1u64)
+        .insert_str("a", "<x>&'y'")
+        .build()
+
+    let outcome: u64 = try {
+        let tpl: Template = compile_str_with_partials(root_src, pm)?
+        let _ = tpl.render_data_to_string_with_options(ctx, RenderOptions.with_max_recursion_depth(10u64))?
+        1u64
+    } catch {
+        Error { .. } => 2u64,
+    }
+    assert outcome == 1u64 || outcome == 2u64
+}

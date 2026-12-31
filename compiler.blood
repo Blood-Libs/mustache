@@ -1,0 +1,813 @@
+/// Single-pass byte-span Mustache lexer and flat bytecode compiler.
+///
+/// Compiles Mustache templates directly into contiguous [[Instr]] arrays whose
+/// text, path segments, and partial indentation slices index straight into the
+/// template's single `source: str` — avoiding per-token `String` and AST allocations.
+namespace mustache
+
+priv const MAX_TEMPLATE_BYTES: u64 = 0x7fff_ffffu64
+
+@derive(Copy)
+priv struct OpenSection {
+    instr_idx: u32,
+    seg_start: u32,
+    seg_end: u32,
+    name_start: u32,
+    name_end: u32,
+    offset: u64,
+}
+
+@derive(Copy)
+priv struct PartialRef {
+    instr_idx: u32,
+    name_start: u32,
+    name_end: u32,
+}
+
+priv struct RawProgram {
+    prog: Program,
+    partial_refs: Vec<PartialRef>,
+}
+
+/// Horizontal whitespace for Mustache standalone line stripping (`' '` or `'\t'`).
+@inline(always)
+priv fn is_hws(b: u8) -> bool {
+    b == ' ' || b == '\t'
+}
+
+/// ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`, VT, FF).
+@inline(always)
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11u8 || b == 12u8
+}
+
+/// Check if all bytes in `bs[from..to]` are horizontal whitespace (`' '` or `'\t'`).
+@inline
+priv fn is_all_hws(bs: [u8], from: u64, to: u64) -> bool {
+    let i: u64 = from
+    while i < to {
+        if !is_hws(bs[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Advance `pos` past horizontal whitespace (`' '` and `'\t'`) in `bs`.
+@inline
+priv fn skip_hws(bs: [u8], pos: u64, n: u64) -> u64 {
+    let i: u64 = pos
+    while i < n && is_hws(bs[i]) {
+        i += 1u64
+    }
+    i
+}
+
+/// Trim leading and trailing ASCII/Unicode whitespace from `src[start..end]`,
+/// returning `(trimmed_start, trimmed_end)` on valid UTF-8 boundaries.
+@inline
+priv fn trim_ws_span(src: str, start: u64, end: u64) -> (u64, u64) {
+    let bs: [u8] = src
+    let lo: u64 = start
+    while lo < end {
+        let b: u8 = bs[lo]
+        if b < 0x80u8 {
+            if !is_ascii_ws(b) {
+                break
+            }
+            lo += 1u64
+        } else {
+            let dec: std.text.Decoded = std.text.decode_char(src, lo)
+            if !std.text.is_whitespace(dec.c) {
+                break
+            }
+            lo += dec.len
+        }
+    }
+    let hi: u64 = end
+    while hi > lo {
+        let b: u8 = bs[hi - 1u64]
+        if b < 0x80u8 {
+            if !is_ascii_ws(b) {
+                break
+            }
+            hi -= 1u64
+        } else {
+            let char_start: u64 = src.floor_char_boundary(hi - 1u64)
+            let dec: std.text.Decoded = std.text.decode_char(src, char_start)
+            if !std.text.is_whitespace(dec.c) {
+                break
+            }
+            hi = char_start
+        }
+    }
+    (lo, hi)
+}
+
+/// Compare `bs[at..at + needle.len()]` against `needle`.
+@inline
+priv fn matches_bytes(bs: [u8], at: u64, needle: [u8]) -> bool {
+    let m: u64 = needle.len()
+    if at + m > bs.len() {
+        return false
+    }
+    std.bytes.eq(bs[at..at + m], needle)
+}
+
+/// Find the first occurrence of `needle` in `bs[from..n]`, or `n` if absent.
+@inline
+priv fn find_subslice(bs: [u8], from: u64, n: u64, needle: [u8]) -> u64 {
+    let m: u64 = needle.len()
+    if m == 0u64 || from + m > n {
+        return n
+    }
+    let b0: u8 = needle[0u64]
+    let pos: u64 = from
+    let limit: u64 = n - m + 1u64
+    while pos < limit {
+        let hit: u64 = std.bytes.find_byte(bs, pos, limit, b0)
+        if hit >= limit {
+            return n
+        }
+        if m == 1u64 || (m == 2u64 && bs[hit + 1u64] == needle[1u64]) || matches_bytes(bs, hit, needle) {
+            return hit
+        }
+        pos = hit + 1u64
+    }
+    n
+}
+
+/// Parse a tag name span `src[raw_start..raw_end]` into flat path segment spans
+/// pushed into `seg_starts`/`seg_ends`. Implicit `.` pushes 0 segments (`a == b`).
+/// Returns `(seg_start, seg_end, trimmed_start, trimmed_end)`.
+priv fn parse_path_segments(
+    src: str,
+    raw_start: u64,
+    raw_end: u64,
+    tag_offset: u64,
+    mut seg_starts: Vec<u32>,
+    mut seg_ends: Vec<u32>,
+) -> (u32, u32, u32, u32) fails { Error } {
+    let (lo, hi): (u64, u64) = trim_ws_span(src, raw_start, raw_end)
+    if lo >= hi {
+        fail Error.empty_tag(tag_offset)
+    }
+    let bs: [u8] = src
+    let s0: u32 = seg_starts.len().to_u32()
+    if hi - lo == 1u64 && bs[lo] == '.' {
+        return (s0, s0, lo.to_u32(), hi.to_u32())
+    }
+    // Mirror Rust's `split_terminator('.')`
+    let p: u64 = lo
+    while p < hi {
+        let dot: u64 = std.bytes.find_byte(bs, p, hi, '.')
+        seg_starts.push(p.to_u32())
+        seg_ends.push(dot.to_u32())
+        if dot >= hi {
+            break
+        }
+        p = dot + 1u64
+    }
+    (s0, seg_starts.len().to_u32(), lo.to_u32(), hi.to_u32())
+}
+
+/// Check whether two compiled segment ranges in `src` represent the exact same section path.
+priv fn paths_equal(
+    bs: [u8],
+    seg_starts: Vec<u32>,
+    seg_ends: Vec<u32>,
+    a_start: u32,
+    a_end: u32,
+    b_start: u32,
+    b_end: u32,
+) -> bool {
+    let la: u32 = a_end - a_start
+    let lb: u32 = b_end - b_start
+    if la != lb {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = la.to_u64()
+    while i < n {
+        let ia: u64 = a_start.to_u64() + i
+        let ib: u64 = b_start.to_u64() + i
+        let sa: [u8] = bs[seg_starts[ia].to_u64()..seg_ends[ia].to_u64()]
+        let sb: [u8] = bs[seg_starts[ib].to_u64()..seg_ends[ib].to_u64()]
+        if !std.bytes.eq(sa, sb) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Reconstruct the dotted section name (for error messages) from a segment range.
+priv fn section_name_str(src: str, name_start: u32, name_end: u32) -> str {
+    src[name_start.to_u64()..name_end.to_u64()].clone()
+}
+
+/// Update `(line_has_content, line_ws_start)` after scanning plain text `bs[from..to]`.
+@inline
+priv fn update_line_state(
+    bs: [u8],
+    from: u64,
+    to: u64,
+    mut line_has_content: bool,
+    mut line_ws_start: u64,
+) {
+    if from >= to {
+        return
+    }
+    let slice: [u8] = bs[from..to]
+    match std.bytes.rfind_byte(slice, '\n') {
+        .Some(rel_nl) => {
+            let after_nl: u64 = from + rel_nl + 1u64
+            if is_all_hws(bs, after_nl, to) {
+                line_has_content = false
+                line_ws_start = after_nl
+            } else {
+                line_has_content = true
+            }
+        },
+        .None => {
+            if !line_has_content && !is_all_hws(bs, from, to) {
+                line_has_content = true
+            }
+        },
+    }
+}
+
+/// Check if a standalone-eligible tag ending at `close_end` is followed by optional
+/// horizontal whitespace and then `\n`, `\r\n`, or EOF.
+/// Returns `.Some(next_pos_after_eol)` if standalone-terminated, or `.None`.
+@inline
+priv fn check_standalone_after(bs: [u8], close_end: u64, n: u64) -> Option<u64> {
+    let after: u64 = skip_hws(bs, close_end, n)
+    if after == n {
+        return .Some(n)
+    }
+    if bs[after] == '\n' {
+        return .Some(after + 1u64)
+    }
+    if bs[after] == '\r' && after + 1u64 < n && bs[after + 1u64] == '\n' {
+        return .Some(after + 2u64)
+    }
+    .None
+}
+
+/// Emit a literal `Text` instruction if `from < to`.
+@inline
+priv fn emit_text(mut instrs: Vec<Instr>, from: u64, to: u64) {
+    if from < to {
+        instrs.push(Instr {
+            kind: .Text,
+            a: from.to_u32(),
+            b: to.to_u32(),
+            jump: 0u32,
+        })
+    }
+}
+
+/// Parse set-delimiter body `src[body_start..body_end]` (where `bs[body_start] == '='`).
+/// Returns `(new_otag_start, new_otag_end, new_ctag_start, new_ctag_end)`.
+priv fn parse_set_delimiter(
+    src: str,
+    body_start: u64,
+    body_end: u64,
+    tag_offset: u64,
+) -> (u64, u64, u64, u64) fails { Error } {
+    let bs: [u8] = src
+    if body_end - body_start <= 2u64 || bs[body_end - 1u64] != '=' {
+        fail Error.invalid_delimiter(tag_offset)
+    }
+    let (inner_lo, inner_hi): (u64, u64) = trim_ws_span(src, body_start + 1u64, body_end - 1u64)
+    if inner_lo >= inner_hi {
+        fail Error.empty_tag(tag_offset)
+    }
+    // Scan first delimiter up to whitespace
+    let o_end: u64 = inner_lo
+    while o_end < inner_hi && !is_ascii_ws(bs[o_end]) {
+        if bs[o_end] == '=' {
+            fail Error.invalid_delimiter(tag_offset)
+        }
+        o_end += 1u64
+    }
+    if o_end >= inner_hi {
+        fail Error.missing_delimiter_close(tag_offset)
+    }
+    // Skip separating whitespace
+    let c_start: u64 = o_end
+    while c_start < inner_hi && is_ascii_ws(bs[c_start]) {
+        c_start += 1u64
+    }
+    if c_start >= inner_hi {
+        fail Error.missing_delimiter_close(tag_offset)
+    }
+    // Validate second delimiter has no internal whitespace or '='
+    let p: u64 = c_start
+    while p < inner_hi {
+        let b: u8 = bs[p]
+        if is_ascii_ws(b) || b == '=' {
+            fail Error.invalid_delimiter(tag_offset)
+        }
+        p += 1u64
+    }
+    (inner_lo, o_end, c_start, inner_hi)
+}
+
+/// Compile a single Mustache source string into a [[RawProgram]] (with unresolved partial refs).
+priv fn compile_single(move source: str) -> RawProgram fails { Error } {
+    let n: u64 = source.len()
+    if n > MAX_TEMPLATE_BYTES {
+        fail Error.unclosed_tag(n)
+    }
+    let bs: [u8] = source
+    let est_instrs: u64 = (n >> 4u64) + 8u64
+    let instrs: Vec<Instr> = Vec.with_capacity(est_instrs)
+    let seg_starts: Vec<u32> = Vec.with_capacity(est_instrs)
+    let seg_ends: Vec<u32> = Vec.with_capacity(est_instrs)
+    let open_sections: Vec<OpenSection> = Vec.with_capacity(8u64)
+    let partial_refs: Vec<PartialRef> = []
+
+    let default_otag: str = "{{"
+    let default_ctag: str = "}}"
+    let custom_delims: bool = false
+    let otag_s: u64 = 0u64
+    let otag_e: u64 = 0u64
+    let ctag_s: u64 = 0u64
+    let ctag_e: u64 = 0u64
+
+    let text_start: u64 = 0u64
+    let scan: u64 = 0u64
+    let line_has_content: bool = false
+    let line_ws_start: u64 = 0u64
+
+    while scan < n {
+        let otag: [u8] = if custom_delims { bs[otag_s..otag_e] } else { default_otag }
+        let ctag: [u8] = if custom_delims { bs[ctag_s..ctag_e] } else { default_ctag }
+        let tag_open: u64 = find_subslice(bs, scan, n, otag)
+        if tag_open >= n {
+            break
+        }
+
+        // Update line state across the literal text preceding this tag.
+        update_line_state(bs, text_start, tag_open, mut line_has_content, mut line_ws_start)
+
+        let body_start: u64 = tag_open + otag.len()
+        if body_start >= n {
+            fail Error.unclosed_tag(tag_open)
+        }
+
+        // Locate matching closing delimiter.
+        let body_end: u64 = n
+        let close_end: u64 = n
+        let first_byte: u8 = bs[body_start]
+        if first_byte == '!' || first_byte == '=' {
+            let hit: u64 = find_subslice(bs, body_start + 1u64, n, ctag)
+            if hit >= n {
+                fail Error.unclosed_tag(tag_open)
+            }
+            body_end = hit
+            close_end = hit + ctag.len()
+        } else {
+            let curly: bool = first_byte == '{'
+            let is_sigil: bool = curly || first_byte == '#' || first_byte == '^' || first_byte == '/' || first_byte == '>' || first_byte == '&'
+            let p: u64 = if is_sigil { body_start + 1u64 } else { body_start }
+            let c0: u8 = ctag[0u64]
+            let clen: u64 = ctag.len()
+            let found: bool = false
+            while p < n {
+                let ch: u8 = bs[p]
+                if curly && ch == '}' {
+                    curly = false
+                    p += 1u64
+                } else if ch == c0 {
+                    if clen == 1u64 {
+                        body_end = p
+                        close_end = p + 1u64
+                        found = true
+                        break
+                    }
+                    let k: u64 = 1u64
+                    while k < clen {
+                        if p + k >= n {
+                            fail Error.unclosed_tag(tag_open)
+                        }
+                        if bs[p + k] != ctag[k] {
+                            fail Error.bad_closing_tag(p + k, bs[p + k], ctag[k])
+                        }
+                        k += 1u64
+                    }
+                    body_end = p
+                    close_end = p + clen
+                    found = true
+                    break
+                } else {
+                    p += 1u64
+                }
+            }
+            if !found {
+                fail Error.unclosed_tag(tag_open)
+            }
+        }
+
+        // Empty tag check (`{{}}` or `{{ }}`).
+        let (trim_lo, trim_hi): (u64, u64) = trim_ws_span(source, body_start, body_end)
+        if trim_lo >= trim_hi {
+            fail Error.empty_tag(tag_open)
+        }
+
+        let sigil: u8 = bs[body_start]
+        if sigil == '!' {
+            // Comment tag (standalone-eligible).
+            let standalone_next: Option<u64> = if !line_has_content {
+                check_standalone_after(bs, close_end, n)
+            } else {
+                .None
+            }
+            match standalone_next {
+                .Some(next_pos) => {
+                    emit_text(mut instrs, text_start, line_ws_start)
+                    text_start = next_pos
+                    scan = next_pos
+                    line_has_content = false
+                    line_ws_start = next_pos
+                },
+                .None => {
+                    emit_text(mut instrs, text_start, tag_open)
+                    text_start = close_end
+                    scan = close_end
+                    line_has_content = true
+                },
+            }
+        } else if sigil == '=' {
+            // Set-delimiter tag (standalone-eligible).
+            let (no_s, no_e, nc_s, nc_e): (u64, u64, u64, u64) =
+                parse_set_delimiter(source, body_start, body_end, tag_open)?
+            custom_delims = true
+            otag_s = no_s
+            otag_e = no_e
+            ctag_s = nc_s
+            ctag_e = nc_e
+            let standalone_next: Option<u64> = if !line_has_content {
+                check_standalone_after(bs, close_end, n)
+            } else {
+                .None
+            }
+            match standalone_next {
+                .Some(next_pos) => {
+                    emit_text(mut instrs, text_start, line_ws_start)
+                    text_start = next_pos
+                    scan = next_pos
+                    line_has_content = false
+                    line_ws_start = next_pos
+                },
+                .None => {
+                    emit_text(mut instrs, text_start, tag_open)
+                    text_start = close_end
+                    scan = close_end
+                    line_has_content = true
+                },
+            }
+        } else if sigil == '#' || sigil == '^' {
+            // Section or Inverted Section open (standalone-eligible).
+            let (s0, s1, ns, ne): (u32, u32, u32, u32) = parse_path_segments(
+                source,
+                body_start + 1u64,
+                body_end,
+                tag_open,
+                mut seg_starts,
+                mut seg_ends,
+            )?
+            let standalone_next: Option<u64> = if !line_has_content {
+                check_standalone_after(bs, close_end, n)
+            } else {
+                .None
+            }
+            match standalone_next {
+                .Some(next_pos) => {
+                    emit_text(mut instrs, text_start, line_ws_start)
+                    text_start = next_pos
+                    scan = next_pos
+                    line_has_content = false
+                    line_ws_start = next_pos
+                },
+                .None => {
+                    emit_text(mut instrs, text_start, tag_open)
+                    text_start = close_end
+                    scan = close_end
+                    line_has_content = true
+                },
+            }
+            let open_idx: u32 = instrs.len().to_u32()
+            let kind: InstrKind = if sigil == '#' { .SectionOpen } else { .InvertedOpen }
+            instrs.push(Instr { kind, a: s0, b: s1, jump: 0u32 })
+            open_sections.push(OpenSection {
+                instr_idx: open_idx,
+                seg_start: s0,
+                seg_end: s1,
+                name_start: ns,
+                name_end: ne,
+                offset: tag_open,
+            })
+        } else if sigil == '/' {
+            // Section close (standalone-eligible).
+            let (s0, s1, ns, ne): (u32, u32, u32, u32) = parse_path_segments(
+                source,
+                body_start + 1u64,
+                body_end,
+                tag_open,
+                mut seg_starts,
+                mut seg_ends,
+            )?
+            let open_len: u64 = open_sections.len()
+            if open_len == 0u64 {
+                fail Error.unexpected_close(tag_open, section_name_str(source, ns, ne))
+            }
+            let top_open: OpenSection = open_sections[open_len - 1u64]
+            open_sections.truncate(open_len - 1u64)
+            if !paths_equal(bs, seg_starts, seg_ends, top_open.seg_start, top_open.seg_end, s0, s1) {
+                fail Error.unclosed_section(
+                    top_open.offset,
+                    section_name_str(source, top_open.name_start, top_open.name_end),
+                )
+            }
+            // Discard the closing tag's segment entries since SectionClose doesn't need them.
+            seg_starts.truncate(s0.to_u64())
+            seg_ends.truncate(s0.to_u64())
+
+            let standalone_next: Option<u64> = if !line_has_content {
+                check_standalone_after(bs, close_end, n)
+            } else {
+                .None
+            }
+            match standalone_next {
+                .Some(next_pos) => {
+                    emit_text(mut instrs, text_start, line_ws_start)
+                    text_start = next_pos
+                    scan = next_pos
+                    line_has_content = false
+                    line_ws_start = next_pos
+                },
+                .None => {
+                    emit_text(mut instrs, text_start, tag_open)
+                    text_start = close_end
+                    scan = close_end
+                    line_has_content = true
+                },
+            }
+            let close_idx: u32 = instrs.len().to_u32()
+            instrs.push(Instr {
+                kind: .SectionClose,
+                a: 0u32,
+                b: 0u32,
+                jump: top_open.instr_idx,
+            })
+            let oi: u64 = top_open.instr_idx.to_u64()
+            instrs[oi] = Instr {
+                kind: instrs[oi].kind,
+                a: instrs[oi].a,
+                b: instrs[oi].b,
+                jump: close_idx,
+            }
+        } else if sigil == '>' {
+            // Partial tag (standalone-eligible, propagates leading whitespace as indent).
+            let (p_lo, p_hi): (u64, u64) = trim_ws_span(source, body_start + 1u64, body_end)
+            if p_lo >= p_hi {
+                fail Error.empty_tag(tag_open)
+            }
+            let standalone_next: Option<u64> = if !line_has_content {
+                check_standalone_after(bs, close_end, n)
+            } else {
+                .None
+            }
+            let indent_start: u32 = 0u32
+            let indent_end: u32 = 0u32
+            match standalone_next {
+                .Some(next_pos) => {
+                    emit_text(mut instrs, text_start, line_ws_start)
+                    indent_start = line_ws_start.to_u32()
+                    indent_end = tag_open.to_u32()
+                    text_start = next_pos
+                    scan = next_pos
+                    line_has_content = false
+                    line_ws_start = next_pos
+                },
+                .None => {
+                    emit_text(mut instrs, text_start, tag_open)
+                    text_start = close_end
+                    scan = close_end
+                    line_has_content = true
+                },
+            }
+            let pidx: u32 = instrs.len().to_u32()
+            instrs.push(Instr {
+                kind: .Partial,
+                a: NO_PARTIAL,
+                b: indent_start,
+                jump: indent_end,
+            })
+            partial_refs.push(PartialRef {
+                instr_idx: pidx,
+                name_start: p_lo.to_u32(),
+                name_end: p_hi.to_u32(),
+            })
+        } else if sigil == '&' {
+            // Unescaped interpolation `{{& name}}` (never standalone).
+            emit_text(mut instrs, text_start, tag_open)
+            let (s0, s1, _, _): (u32, u32, u32, u32) = parse_path_segments(
+                source,
+                body_start + 1u64,
+                body_end,
+                tag_open,
+                mut seg_starts,
+                mut seg_ends,
+            )?
+            instrs.push(Instr { kind: .Unescaped, a: s0, b: s1, jump: 0u32 })
+            text_start = close_end
+            scan = close_end
+            line_has_content = true
+        } else if sigil == '{' {
+            // Triple mustache / curly unescaped interpolation `{{{ name }}}` (never standalone).
+            if body_end - body_start < 2u64 || bs[body_end - 1u64] != '}' {
+                fail Error.unbalanced_unescape(tag_open)
+            }
+            emit_text(mut instrs, text_start, tag_open)
+            let (s0, s1, _, _): (u32, u32, u32, u32) = parse_path_segments(
+                source,
+                body_start + 1u64,
+                body_end - 1u64,
+                tag_open,
+                mut seg_starts,
+                mut seg_ends,
+            )?
+            instrs.push(Instr { kind: .Unescaped, a: s0, b: s1, jump: 0u32 })
+            text_start = close_end
+            scan = close_end
+            line_has_content = true
+        } else {
+            // Default HTML-escaped interpolation `{{ name }}` (never standalone).
+            emit_text(mut instrs, text_start, tag_open)
+            let (s0, s1, _, _): (u32, u32, u32, u32) = parse_path_segments(
+                source,
+                body_start,
+                body_end,
+                tag_open,
+                mut seg_starts,
+                mut seg_ends,
+            )?
+            instrs.push(Instr { kind: .Escaped, a: s0, b: s1, jump: 0u32 })
+            text_start = close_end
+            scan = close_end
+            line_has_content = true
+        }
+    }
+
+    // Emit any trailing literal text.
+    emit_text(mut instrs, text_start, n)
+
+    // Ensure all sections were properly closed.
+    let rem_open: u64 = open_sections.len()
+    if rem_open > 0u64 {
+        let unclosed: OpenSection = open_sections[rem_open - 1u64]
+        fail Error.unclosed_section(
+            unclosed.offset,
+            section_name_str(source, unclosed.name_start, unclosed.name_end),
+        )
+    }
+
+    RawProgram {
+        prog: Program {
+            source: move source,
+            instrs: move instrs,
+            seg_starts: move seg_starts,
+            seg_ends: move seg_ends,
+        },
+        partial_refs: move partial_refs,
+    }
+}
+
+/// Compile a standalone Mustache template string (no partials).
+/// Mirrors `mustache::compile_str` in `mustache 0.9.0`.
+pub fn compile_str(template: str) -> Template fails { Error } {
+    let raw: RawProgram = compile_single(template.clone())?
+    let progs: Vec<Program> = Vec.with_capacity(1u64)
+    progs.push(move raw.prog)
+    Template { programs: move progs }
+}
+
+/// Compile a Mustache template string together with any transitively referenced
+/// partials resolved from `partials`. Supports recursive/cyclic partials cleanly
+/// (partials always compile with default `{{ }}` delimiters per Mustache spec).
+pub fn compile_str_with_partials(template: str, partials: PartialMap) -> Template fails { Error } {
+    let raw_root: RawProgram = compile_single(template.clone())?
+    if raw_root.partial_refs.is_empty() {
+        let progs: Vec<Program> = Vec.with_capacity(1u64)
+        progs.push(move raw_root.prog)
+        return Template { programs: move progs }
+    }
+
+    let progs: Vec<Program> = []
+    let refs_queue: Vec<Vec<PartialRef>> = []
+    let name_to_id: std.SecureMap<str, u32> = std.SecureMap.with_key(default_sip_key())
+    progs.push(move raw_root.prog)
+    refs_queue.push(move raw_root.partial_refs)
+
+    let cursor: u64 = 0u64
+    while cursor < progs.len() {
+        let n_refs: u64 = refs_queue[cursor].len()
+        let r: u64 = 0u64
+        while r < n_refs {
+            let pref: PartialRef = refs_queue[cursor][r]
+            let pname: str = progs[cursor].source[pref.name_start.to_u64()..pref.name_end.to_u64()].clone()
+            let pid: u32 = match name_to_id.get_view_str(pname) {
+                .Some(existing) => existing,
+                .None => {
+                    match partials.get_view(pname) {
+                        .Some(psrc) => {
+                            let new_id: u32 = progs.len().to_u32()
+                            name_to_id.insert(pname.clone(), new_id)
+                            let compiled_p: RawProgram = compile_single(psrc.to_owned())?
+                            progs.push(move compiled_p.prog)
+                            refs_queue.push(move compiled_p.partial_refs)
+                            new_id
+                        },
+                        .None => {
+                            name_to_id.insert(pname.clone(), NO_PARTIAL)
+                            NO_PARTIAL
+                        },
+                    }
+                },
+            }
+            let ii: u64 = pref.instr_idx.to_u64()
+            progs[cursor].instrs[ii] = Instr {
+                kind: .Partial,
+                a: pid,
+                b: progs[cursor].instrs[ii].b,
+                jump: progs[cursor].instrs[ii].jump,
+            }
+            r += 1u64
+        }
+        cursor += 1u64
+    }
+
+    Template { programs: move progs }
+}
+
+/// Compile a Mustache template string resolving partials dynamically through the
+/// sans-I/O [[PartialLoader]] service effect (`caps: []`).
+pub fn compile_str_with_loader(template: str) -> Template needs { PartialLoader } fails { Error } {
+    let raw_root: RawProgram = compile_single(template.clone())?
+    if raw_root.partial_refs.is_empty() {
+        let progs: Vec<Program> = Vec.with_capacity(1u64)
+        progs.push(move raw_root.prog)
+        return Template { programs: move progs }
+    }
+
+    let progs: Vec<Program> = []
+    let refs_queue: Vec<Vec<PartialRef>> = []
+    let name_to_id: std.SecureMap<str, u32> = std.SecureMap.with_key(default_sip_key())
+    progs.push(move raw_root.prog)
+    refs_queue.push(move raw_root.partial_refs)
+
+    let cursor: u64 = 0u64
+    while cursor < progs.len() {
+        let n_refs: u64 = refs_queue[cursor].len()
+        let r: u64 = 0u64
+        while r < n_refs {
+            let pref: PartialRef = refs_queue[cursor][r]
+            let pname: str = progs[cursor].source[pref.name_start.to_u64()..pref.name_end.to_u64()].clone()
+            let pid: u32 = match name_to_id.get_view_str(pname) {
+                .Some(existing) => existing,
+                .None => {
+                    match PartialLoader.load_partial(pname) {
+                        .Some(psrc) => {
+                            let new_id: u32 = progs.len().to_u32()
+                            name_to_id.insert(pname.clone(), new_id)
+                            let compiled_p: RawProgram = compile_single(move psrc)?
+                            progs.push(move compiled_p.prog)
+                            refs_queue.push(move compiled_p.partial_refs)
+                            new_id
+                        },
+                        .None => {
+                            name_to_id.insert(pname.clone(), NO_PARTIAL)
+                            NO_PARTIAL
+                        },
+                    }
+                },
+            }
+            let ii: u64 = pref.instr_idx.to_u64()
+            progs[cursor].instrs[ii] = Instr {
+                kind: .Partial,
+                a: pid,
+                b: progs[cursor].instrs[ii].b,
+                jump: progs[cursor].instrs[ii].jump,
+            }
+            r += 1u64
+        }
+        cursor += 1u64
+    }
+
+    Template { programs: move progs }
+}
