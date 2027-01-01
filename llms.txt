@@ -1,0 +1,27 @@
+# mustache (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Mustache v1.4 logic-less template engine: flat 16B bytecode, u8x32 SIMD HTML escaping, SipHash SecureMap, 115/115 Mustache Spec tests, @budget(max_heap_allocs: 0) & mustache 0.9.0 parity
+
+- Version: v0.1.0
+- Package name: mustache
+- Install: `blood pkg add github:Blood-Libs/mustache@v0.1.0`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Parsers & Compilers
+- Repository: https://github.com/Blood-Libs/mustache
+- Docs: https://blood-libs.github.io/mustache/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.295 ms vs Rust 0.674 ms (2.29x Rust/Blood)
+- WASM32: Blood 0.411 ms vs Rust 0.771 ms
+- Native ELF: Blood 303.1 KiB vs Rust 404.9 KiB (-25%)
+- Peak RSS: Blood 2664 KiB vs Rust 3232 KiB (-18%)
+
+## Modules (6 source files, 3359 LOC, 8 pub fn)
+- `bytecode.blood` (115 LOC, 0 pub fn, 7 pub types)
+- `compiler.blood` (813 LOC, 3 pub fn, 0 pub types)
+- `data.blood` (465 LOC, 1 pub fn, 4 pub types)
+- `error.blood` (106 LOC, 0 pub fn, 2 pub types)
+- `escape.blood` (175 LOC, 3 pub fn, 0 pub types)
+- `render.blood` (681 LOC, 1 pub fn, 0 pub types)

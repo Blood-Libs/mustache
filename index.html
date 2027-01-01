@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mustache | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="mustache (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Mustache v1.4 logic-less template engine: flat 16B bytecode, u8x32 SIMD HTML es">
+  <link rel="canonical" href="https://blood-libs.github.io/mustache/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="mustache | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="mustache (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Mustache v1.4 logic-less template engine: flat 16B bytecode, u8x32 SIMD HTML es">
+  <meta property="og:url" content="https://blood-libs.github.io/mustache/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="mustache | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="mustache (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Mustache v1.4 logic-less template engine: flat 16B bytecode, u8x32 SIMD HTML es">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "mustache", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Mustache v1.4 logic-less template engine: flat 16B bytecode, u8x32 SIMD HTML escaping, SipHash SecureMap, 115/115 Mustache Spec tests, @budget(max_heap_allocs: 0) & mustache 0.9.0 parity", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/mustache", "url": "https://blood-libs.github.io/mustache/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "html", "mustache", "simd", "template-engine", "templates", "wasm32", "zero-alloc", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">mustache</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/mustache" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>mustache</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Mustache v1.4 logic-less template engine: flat 16B bytecode, u8x32 SIMD HTML escaping, SipHash SecureMap, 115/115 Mustache Spec tests, @budget(max_heap_allocs: 0) &amp; mustache 0.9.0 parity</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">30/30 native passed</strong> (4.38s)</span><span>Upstream <strong>mustache 0.9.0</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/mustache" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/mustache/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/mustache@v0.1.0</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;mustache&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 2.29x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:43.7%"></div></div><span class="bar-val">0.295 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.674 ms</span></div>
+              <p class="bench-note">120 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 1.88x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:53.2%"></div></div><span class="bar-val">0.411 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.771 ms</span></div>
+              <p class="bench-note">55 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-25% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:74.9%"></div></div><span class="bar-val">303.1 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">404.9 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>63.7 KiB</strong> vs Rust 46.4 KiB (+37%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-18% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:82.4%"></div></div><span class="bar-val">2664 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">3232 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">61625 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">4063479613809256851</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.93x / Rust 4.96x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">b573dfc19a6781673cd7300b36f8ba89fda8860ef3a997f59092d0b5a65a1fb6</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 2.29× faster natively</strong> (<code>0.295 ms</code> vs <code>0.674 ms</code>) and <strong>Blood is 1.88× faster in WASM32</strong> (+37% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -25% native ELF, and -18% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Clean-room, zero-allocation-render <strong>Mustache v1.4</strong> logic-less template engine in pure <strong>Blood <code>v0.0.26</code></strong> with full semantic parity against <a href="https://github.com/nickel-org/rust-mustache" rel="noopener"><code>nickel-org/rust-mustache</code></a> (<code>mustache 0.9.0</code>, <code>MIT/Apache-2.0</code>) and the official Mustache Specification.</p>
+<h2 id="doc-capabilities-scope">Capabilities &amp; Scope<a class="heading-anchor" href="#doc-capabilities-scope" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Complete Mustache v1.4 Syntax (<code>compiler.blood</code>, <code>bytecode.blood</code>):</strong></li><li>HTML-escaped interpolation <code>{{var}}</code> (<code>&lt;</code>, <code>&gt;</code>, <code>&amp;</code>, <code>&quot;</code>, <code>&#x27;</code> -&gt; <code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;amp;</code>, <code>&amp;quot;</code>, <code>&amp;#39;</code> — exact <code>mustache 0.9.0</code> character-for-character mapping).</li><li>Unescaped interpolation via both triple mustache <code>{{{var}}}</code> (including alternate-delimiter <code>&lt;%{var}%&gt;</code>) and ampersand <code>{{&amp; var}}</code>.</li><li>Sections <code>{{#sec}}...{{/sec}}</code> (truthy flags, context-pushing maps/strings, list iteration) and inverted sections <code>{{^inv}}...{{/inv}}</code>.</li><li>Comments <code>{{! ... }}</code> (single-line and multi-line) and set-delimiter tags <code>{{=&lt;% %&gt;=}}</code> (including single-byte, multi-byte, and Unicode delimiters).</li><li>Dotted names <code>a.b.c</code> (walking the context stack upwards for the first segment <code>a</code>, then strictly downwards for <code>.b.c</code> with no outer-scope fallback on broken chains) and implicit iterator <code>.</code>.</li><li>Exact Mustache standalone line stripping (<code>#</code>, <code>^</code>, <code>/</code>, <code>!</code>, <code>=</code>, <code>&gt;</code>) across LF and CRLF line endings, start/end of input, and consecutive indented standalone lines.</li><li>Sans-I/O partials <code>{{&gt; partial}}</code> via in-memory <code>PartialMap</code> or algebraic effect <code>service PartialLoader</code>, with exact standalone leading-whitespace indentation propagated to every non-empty line, independent default <code>{{ }}</code> delimiters inside partials, recursive partial support, and an anti-DoS <code>MaxRecursionDepth</code> guard (<code>default: 64</code>).</li><li><strong>Flat Bytecode Arena &amp; Zero-Allocation Render (<code>render.blood</code>, <code>escape.blood</code>):</strong></li><li>Compiles templates in a single pass into contiguous 16-byte <code>Instr</code> bytecode with byte-span slices indexing directly into the template source (no per-token <code>String</code>, <code>Vec&lt;String&gt;</code>, or recursive AST heap allocations).</li><li>SIMD-accelerated HTML escaping (<code>std.simd.u8x32</code> / <code>u8x16</code>) scanning 32 bytes per step and bulk-copying clean runs straight into <code>std.bytes.Bytes</code>.</li><li>Stack-allocated index-path <code>ScopeStack</code> with direct borrowed <code>top: Data</code> fast path — proven <code>@budget(max_heap_allocs: 0)</code> for <code>Template.render_data_into</code> on pre-allocated reusable <code>Bytes</code> buffers (including nested sections, dotted names, HTML escaping, custom delimiters, and indented recursive partials).</li><li><strong>HashDoS-Safe Data Model &amp; Builders (<code>data.blood</code>):</strong></li><li><code>Data</code> (<code>Null</code>, <code>Bool</code>, <code>Str</code>, <code>Vec</code>, <code>Map(std.SecureMap&lt;str, Data&gt;)</code>) with structural <code>std.Eq</code>, ergonomic <code>from_i64</code> / <code>from_u64</code> / <code>from_f64</code> / <code>from_json</code> / <code>from_json_bytes</code> / <code>from_json_value</code>, and fluent <code>MapBuilder</code> / <code>VecBuilder</code>.</li><li><strong>Verified &amp; Fuzz-Hardened:</strong></li><li>All 115 official Mustache Spec tests (<code>comments.json</code>, <code>delimiters.json</code>, <code>interpolation.json</code>, <code>inverted.json</code>, <code>partials.json</code>, <code>sections.json</code>), all upstream <code>mustache 0.9.0</code> parser/compiler/builder/template unit tests, 3 <code>@budget(max_heap_allocs: 0)</code> zero-alloc proofs, and <code>std.Tape</code> property + zero-trap fuzz suites.</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>mustache</code> to your <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [
+        <span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;mustache&quot;</span>, git: <span class="tok-str">&quot;https://github.com/Blood-Libs/mustache&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span>, caps: [] }
+    ]
+    caps: []
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-compile-render-with-mapbuilder-vecbuilder">Compile &amp; Render with <code>MapBuilder</code> / <code>VecBuilder</code><a class="heading-anchor" href="#doc-compile-render-with-mapbuilder-vecbuilder" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">let</span> tpl: mustache.Template = mustache.compile_str(<span class="tok-str">&quot;&quot;</span><span class="tok-str">&quot;
+    &lt;h1&gt;{{title}}&lt;/h1&gt;
+    &lt;ul&gt;
+    {{#items}}
+      &lt;li&gt;{{name}} — ${{price}} {{{badge}}}&lt;/li&gt;
+    {{/items}}
+    {{^items}}
+      &lt;li&gt;No items&lt;/li&gt;
+    {{/items}}
+    &lt;/ul&gt;
+    &quot;</span><span class="tok-str">&quot;&quot;</span>)?
+
+<span class="tok-kw">let</span> data: mustache.Data = mustache.MapBuilder.new()
+    .insert_str(<span class="tok-str">&quot;title&quot;</span>, <span class="tok-str">&quot;Store &amp; Catalog &lt;2026&gt;&quot;</span>)
+    .insert_vec(<span class="tok-str">&quot;items&quot;</span>) { move vb =&gt;
+        vb.push_map { move mb =&gt;
+            mb.insert_str(<span class="tok-str">&quot;name&quot;</span>, <span class="tok-str">&quot;Amp &#x27;Pro&#x27;&quot;</span>)
+                .insert_f64(<span class="tok-str">&quot;price&quot;</span>, <span class="tok-num">49.95f64</span>)
+                .insert_str(<span class="tok-str">&quot;badge&quot;</span>, <span class="tok-str">&quot;&lt;b&gt;HOT&lt;/b&gt;&quot;</span>)
+        }
+    }
+    .build()
+
+<span class="tok-kw">let</span> html: <span class="tok-type">str</span> = tpl.render_data_to_string(data)?</code></pre></div>
+<h3 id="doc-zero-allocation-render-into-reusable-stdbytesbytes">Zero-Allocation Render into Reusable <code>std.bytes.Bytes</code><a class="heading-anchor" href="#doc-zero-allocation-render-into-reusable-stdbytesbytes" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> tpl: mustache.Template = mustache.compile_str(<span class="tok-str">&quot;Hello, {{user.name}}!&quot;</span>)?
+<span class="tok-kw">let</span> data: mustache.Data = mustache.Data.from_json(<span class="tok-str">&quot;{\&quot;user\&quot;:{\&quot;name\&quot;:\&quot;Alice &amp; Bob\&quot;}}&quot;</span>)?
+<span class="tok-kw">let</span> out: std.bytes.<span class="tok-type">Bytes</span> = std.bytes.<span class="tok-type">Bytes</span>.with_capacity(<span class="tok-num">256u64</span>)
+
+<span class="tok-com">// Zero heap allocations per render (`@budget(max_heap_allocs: 0)`):</span>
+out.clear()
+tpl.render_data_into(data, <span class="tok-kw">mut</span> out)?
+<span class="tok-kw">let</span> rendered: <span class="tok-type">str</span> = out.to_str()?</code></pre></div>
+<h3 id="doc-partials-with-indentation-partialmap-or-service-partialloader">Partials with Indentation (<code>PartialMap</code> or <code>service PartialLoader</code>)<a class="heading-anchor" href="#doc-partials-with-indentation-partialmap-or-service-partialloader" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-4" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-4"><span class="tok-kw">let</span> partials: mustache.PartialMap = mustache.PartialMap.new()
+    .with_partial(<span class="tok-str">&quot;item&quot;</span>, <span class="tok-str">&quot;- {{name}}\n&quot;</span>)
+<span class="tok-kw">let</span> tpl: mustache.Template = mustache.compile_str_with_partials(
+    <span class="tok-str">&quot;Items:\n{{#items}}\n  {{&gt; item}}\n{{/items}}&quot;</span>,
+    partials,
+)?</code></pre></div>
+<h2 id="doc-parity-coverage-vs-upstream-mustache-090-mustache-v14-spec">Parity &amp; Coverage vs Upstream <code>mustache 0.9.0</code> &amp; Mustache v1.4 Spec<a class="heading-anchor" href="#doc-parity-coverage-vs-upstream-mustache-090-mustache-v14-spec" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Capability</th><th>Upstream <code>mustache 0.9.0</code></th><th><code>mustache</code> <code>v0.1.0</code></th></tr></thead><tbody><tr><td><code>{{var}}</code> HTML escaping (<code>&lt;</code>, <code>&gt;</code>, <code>&amp;</code>, <code>&quot;</code>, <code>&#x27;</code> -&gt; <code>&amp;#39;</code>)</td><td>Yes</td><td>Yes (SIMD <code>u8x32</code>/<code>u8x16</code>, bit-identical)</td></tr><tr><td><code>{{{var}}}</code> &amp; <code>{{&amp; var}}</code> unescaped interpolation</td><td>Yes</td><td>Yes (incl. alt delimiters <code>&lt;%{var}%&gt;</code>)</td></tr><tr><td><code>{{#sec}}...{{/sec}}</code> &amp; <code>{{^inv}}...{{/inv}}</code> sections</td><td>Yes</td><td>Yes (flat bytecode jump table)</td></tr><tr><td>Dotted names <code>a.b.c</code> &amp; implicit iterator <code>.</code></td><td>Yes</td><td>Yes (strict broken-chain rule)</td></tr><tr><td>Comments <code>{{! ... }}</code> &amp; set-delimiter <code>{{=&lt;% %&gt;=}}</code></td><td>Yes</td><td>Yes (1-byte, multi-byte &amp; UTF-8 delims)</td></tr><tr><td>Standalone tag whitespace stripping (LF &amp; CRLF)</td><td>Partial (skips indented standalone tag right after another standalone tag)</td><td>Full Mustache v1.4 spec compliance</td></tr><tr><td>Partials <code>{{&gt; name}}</code> with standalone indentation</td><td>Filesystem only (<code>std::fs::File</code>)</td><td>Sans-I/O <code>PartialMap</code> + <code>service PartialLoader</code> (<code>caps: []</code>)</td></tr><tr><td>Recursive partial anti-DoS guard (<code>MaxRecursionDepth</code>)</td><td>No (stack overflow on cycles)</td><td>Yes (configurable, default <code>64</code>)</td></tr><tr><td><code>Data</code>, <code>MapBuilder</code>, <code>VecBuilder</code> + JSON conversion</td><td>Yes (<code>HashMap</code> + <code>serde</code>)</td><td>Yes (<code>std.SecureMap</code> HashDoS-safe + <code>Data.from_json</code>)</td></tr><tr><td>Zero-allocation render hot path (<code>@budget(max_heap_allocs: 0)</code>)</td><td>No (<code>Vec</code> alloc per <code>{{var}}</code>)</td><td>Yes (<code>Template.render_data_into</code>)</td></tr><tr><td>Optional <code>~lambdas</code> (<code>Data::Fun</code> boxed <code>FnMut</code> closures)</td><td>Yes</td><td>Not included (pure logic-less core; Blood forbids capturing closures in data structs)</td></tr><tr><td>Freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports)</td><td>Yes (<code>compile_str</code> only)</td><td>Yes (<code>caps: []</code>, <code>0 unsafe</code>, full partials support)</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Logic-less core (no <code>Data::Fun</code> lambdas):</strong> Because Blood intentionally forbids storing capturing closures in data structures and Mustache lambdas are an optional spec extension (<code>~lambdas.json</code>), dynamic callable <code>Data::Fun</code> callbacks are omitted in favor of pure logic-less templates.</li><li><strong>Sans-I/O partials:</strong> Filesystem loading (<code>compile_path</code>) is intentionally excluded so the core stays <code>caps: []</code> and freestanding on <code>wasm32-unknown-unknown</code>; callers that want disk or network partial loading can implement a <code>layer</code> for <code>service PartialLoader</code>.</li><li><strong>Empty string truthiness:</strong> <code>Data.Str(&quot;&quot;)</code> is treated consistently as falsy in both <code>{{#s}}</code> and <code>{{^s}}</code> (matching <code>mustache 0.9.0</code> for <code>{{#s}}</code> while keeping <code>{{^s}}</code> its exact logical complement).</li><li><strong>Standalone line stripping parity note:</strong> Unlike <code>mustache 0.9.0</code> (which skips stripping leading spaces on a standalone tag immediately following another standalone tag on the prior line, such as <code>  {{&gt; user}}\n</code> inside <code>{{#names}}\n</code>), this engine implements the full Mustache v1.4 standalone specification.</li></ul>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>mustache</code> 0.9.0 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>4063479613809256851</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 330 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 320-mustache Benchmark Workload (Mustache v1.4 Compile + JSON Context + Full HTML Render)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.295 ms/call</td><td class="num">0.674 ms/call</td><td><strong>Blood 2.29× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">2664 KiB</td><td class="num">3232 KiB</td><td>-18%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">303.1 KiB</td><td class="num">404.9 KiB</td><td>-25%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.3s</td><td class="num">8.9s</td><td>3.9× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.411 ms/call</td><td class="num">0.771 ms/call</td><td><strong>Blood 1.88× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">184.6 KiB / <strong>76.8 KiB</strong></td><td class="num">132.2 KiB / 51.3 KiB</td><td>+50% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">127.4 KiB / <strong>63.7 KiB</strong></td><td class="num">101.0 KiB / 46.4 KiB</td><td>+37% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0</code> (4.38s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 2.29× faster natively</strong> (<code>0.295 ms</code> vs <code>0.674 ms</code>) and <strong>Blood is 1.88× faster in WASM32</strong> (+37% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -25% native ELF, and -18% Peak RSS.</p></blockquote>
+<h2 id="doc-credits-license">Credits &amp; License<a class="heading-anchor" href="#doc-credits-license" aria-label="Link to section">#</a></h2>
+<ul><li>Licensed under the <strong>MIT License</strong> (see <a href="https://github.com/Blood-Libs/mustache/blob/main/LICENSE" rel="noopener"><code>LICENSE</code></a>).</li><li>Upstream attribution and specification notes are documented in <a href="https://github.com/Blood-Libs/mustache/blob/main/NOTICE.md" rel="noopener"><code>NOTICE.md</code></a>.</li></ul></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">9 Blood files, 3,359 LOC, 8 public functions, and 13 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 8 of 8 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="bytecode.blood  pub const no_partial pub const default_max_recursion_depth pub enum instrkind pub struct instr pub struct program pub struct renderoptions pub struct template"><summary><span class="mod-file">bytecode.blood</span><span class="mod-meta mod-hide-sm">115 LOC</span><span class="mod-meta mod-hide-sm">7 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> NO_PARTIAL</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_RECURSION_DEPTH</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> InstrKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Instr</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Program</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RenderOptions</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Template</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mustache/blob/main/bytecode.blood" rel="noopener">View bytecode.blood on GitHub</a></p></div></details><details class="module-row" data-search="compiler.blood pub fn compile_str(template: str) -&gt; template fails pub fn compile_str_with_partials(template: str, partials: partialmap) -&gt; template fails pub fn compile_str_with_loader(template: str) -&gt; template needs "><summary><span class="mod-file">compiler.blood</span><span class="mod-meta mod-hide-sm">813 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">3 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> compile_str(template: <span class="tok-type">str</span>) -&gt; Template <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> compile_str_with_partials(template: <span class="tok-type">str</span>, partials: PartialMap) -&gt; Template <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> compile_str_with_loader(template: <span class="tok-type">str</span>) -&gt; Template needs</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mustache/blob/main/compiler.blood" rel="noopener">View compiler.blood on GitHub</a></p></div></details><details class="module-row" data-search="data.blood pub fn default_sip_key() -&gt; std.crypto.sipkey pub struct partialmap pub enum data pub struct mapbuilder pub struct vecbuilder"><summary><span class="mod-file">data.blood</span><span class="mod-meta mod-hide-sm">465 LOC</span><span class="mod-meta mod-hide-sm">4 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PartialMap</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Data</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> MapBuilder</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VecBuilder</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> default_sip_key() -&gt; std.crypto.SipKey</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mustache/blob/main/data.blood" rel="noopener">View data.blood on GitHub</a></p></div></details><details class="module-row" data-search="error.blood  pub enum errorkind pub struct error"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">106 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ErrorKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Error</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mustache/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="escape.blood pub fn find_first_html_escape_from(bs: [u8], from: u64) -&gt; u64 pub fn push_html_escaped_bytes(mut out: std.bytes.bytes, bs: [u8]) pub fn escape_html(s: str) -&gt; str "><summary><span class="mod-file">escape.blood</span><span class="mod-meta mod-hide-sm">175 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">3 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> find_first_html_escape_from(bs: [<span class="tok-type">u8</span>], from: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> push_html_escaped_bytes(<span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>, bs: [<span class="tok-type">u8</span>])</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> escape_html(s: <span class="tok-type">str</span>) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mustache/blob/main/escape.blood" rel="noopener">View escape.blood on GitHub</a></p></div></details><details class="module-row" data-search="render.blood pub fn render_str(template: str, data: data) -&gt; str fails "><summary><span class="mod-file">render.blood</span><span class="mod-meta mod-hide-sm">681 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> render_str(template: <span class="tok-type">str</span>, data: Data) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/mustache/blob/main/render.blood" rel="noopener">View render.blood on GitHub</a></p></div></details><details class="module-row" data-search="budget_property_tests.blood test suite"><summary><span class="mod-file">budget_property_tests.blood</span><span class="mod-meta mod-hide-sm">325 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/mustache/blob/main/budget_property_tests.blood" rel="noopener">View budget_property_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="mustache_tests.blood test suite"><summary><span class="mod-file">mustache_tests.blood</span><span class="mod-meta mod-hide-sm">679 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/mustache/blob/main/mustache_tests.blood" rel="noopener">View mustache_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>mustache</code> (<code>Blood-Libs/mustache</code>) are documented here.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>Data Model &amp; Builders (<code>data.blood</code>):</strong> <code>Data</code> (<code>Null</code>, <code>Bool</code>, <code>Str</code>, <code>Vec</code>, <code>Map</code> backed by <code>std.SecureMap</code>), structural <code>std.Eq</code>, <code>MapBuilder</code>, <code>VecBuilder</code>, <code>PartialMap</code>, sans-I/O <code>service PartialLoader</code>, numeric helpers (<code>Data.from_i64</code>, <code>Data.from_u64</code>, <code>Data.from_f64</code>), and RFC 8259 JSON conversion (<code>Data.from_json</code>, <code>Data.from_json_bytes</code>, <code>Data.from_json_value</code>).</li><li><strong>Flat Bytecode &amp; Single-Pass Compiler (<code>bytecode.blood</code>, <code>compiler.blood</code>):</strong> Contiguous 16-byte <code>Instr</code> arena referencing spans directly in the template source (<code>compile_str</code>, <code>compile_str_with_partials</code>, <code>compile_str_with_loader</code>), exact Mustache v1.4 standalone line stripping, standalone partial indentation capture, custom delimiters (<code>{{=&lt;% %&gt;=}}</code>), triple-mustache (<code>{{{...}}}</code>) and ampersand (<code>{{&amp;...}}</code>) unescaped tags, comments (<code>{{!...}}</code>), dotted paths &amp; implicit iterator <code>.</code>, strict section nesting validation (<code>EmptyTag</code>, <code>UnclosedTag</code>, <code>BadClosingTag</code>, <code>UnclosedSection</code>, <code>UnexpectedClose</code>, <code>UnbalancedUnescapeTag</code>, <code>MissingDelimiterClose</code>, <code>InvalidDelimiter</code>), and iterative transitive partial compilation.</li><li><strong>SIMD HTML Escaping (<code>escape.blood</code>):</strong> <code>std.simd.u8x32</code> / <code>u8x16</code> vectorized scanner for the exact <code>mustache 0.9.0</code> 5-character escape set (<code>&lt;</code>, <code>&gt;</code>, <code>&amp;</code>, <code>&quot;</code>, <code>&#x27;</code> -&gt; <code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;amp;</code>, <code>&amp;quot;</code>, <code>&amp;#39;</code>), bulk clean-slice emission, and indent-aware literal writing.</li><li><strong>Zero-Allocation Renderer (<code>render.blood</code>):</strong> Stack-allocated <code>ScopeStack</code> index-path frames with borrowed <code>top: Data</code> fast path, <code>RenderOptions</code> with <code>MaxRecursionDepth</code> anti-DoS guard (default <code>64</code>), <code>Template.render_data_into</code> (<code>@budget(max_heap_allocs: 0)</code> on pre-allocated <code>Bytes</code>), <code>Template.render_data</code>, <code>Template.render_data_to_string</code>, <code>Template.render_json_to_string</code>, and <code>render_str</code>.</li><li><strong>Verification Suite (<code>mustache_tests.blood</code>, <code>budget_property_tests.blood</code>):</strong> All 115 official Mustache Spec tests (<code>comments</code>, <code>delimiters</code>, <code>interpolation</code>, <code>inverted</code>, <code>partials</code>, <code>sections</code>), all upstream <code>mustache 0.9.0</code> parser/compiler/builder/template unit tests, 3 <code>@budget(max_heap_allocs: 0)</code> zero-alloc proofs, and <code>std.Tape</code> property + zero-trap fuzz suites.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Parsers &amp; Compilers. Topics: blood, blood-lang, html, mustache, simd, template-engine, templates, wasm32, zero-alloc, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../handlebars/"><div class="pkg-card-top"><span class="pkg-name">handlebars</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Handlebars &amp; Mustache template engine with partials, subexpressions, whitespace control, and built-in helpers</p></a><a class="pkg-card" href="../html-escape/"><div class="pkg-card-top"><span class="pkg-name">html-escape</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">SIMD HTML/script/style escaper &amp; 2,125-entity WHATWG HTML5 decoder: 8,192-slot O(1) static HT, u8x32 SIMD scan, 106 legacy entities, @budget(max_heap_allocs: 0) &amp; html-escape 0.3.1 parity</p></a><a class="pkg-card" href="../minijinja/"><div class="pkg-card-top"><span class="pkg-name">minijinja</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Jinja2 template engine ported from mitsuhiko/minijinja</p></a><a class="pkg-card" href="../liquid/"><div class="pkg-card-top"><span class="pkg-name">liquid</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Shopify/Jekyll Liquid template engine with 47 standard filters, whitespace control, partials, and zero-copy evaluation</p></a><a class="pkg-card" href="../djot/"><div class="pkg-card-top"><span class="pkg-name">djot</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Djot markup language parser, AST, attributes/footnotes/tables/smart punctuation, and HTML5 renderer</p></a><a class="pkg-card" href="../ammonia/"><div class="pkg-card-top"><span class="pkg-name">ammonia</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Allowlist HTML5 XSS sanitizer: flat-arena DOM scrubber, 75 default tags, 25 URL schemes, mXSS namespace guards, u8x32 plain-text fast path, @budget(max_heap_allocs: 0) &amp; ammonia 4.2.8 parity</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../pkcs8-spki/"><span class="pager-dir">Previous package</span><span class="pager-name">pkcs8-spki</span></a><a class="next" href="../miniz-oxide/"><span class="pager-dir">Next package</span><span class="pager-name">miniz-oxide</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>
